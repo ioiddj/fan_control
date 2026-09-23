@@ -52,3 +52,18 @@
 - **reverse:** delete `data/exp_20260923_*.csv`.
 - **verify:** CSV headers stable; medians: both_max pkg=99.5 load=3.91; gpu_off pkg=100 load=3.68 → heat tracks load not fan mode.
 - **side_effects:** None (read-only sampling). Insight: GPU-off hold is thermally neutral vs both-max at comparable load; package 100°C is workload-driven (opencode load1≈3.2–3.9).
+
+---
+
+## CHG-004 — thermal-guard + grind detect + Cinnamon applet
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-09-23
+- **subject:** `feat(fan_control): thermal_guard throttle daemon; grind acoustic+RPM; fan-control@local panel applet`
+- **how:**
+  - `fan_control/thermal_guard.py`: temp→clock policy (warn/hot/crit/emg; hysteresis exit); intel_pstate max_perf/no_turbo + nvidia-smi clock/power; systemd `thermal-guard.service` (root).
+  - `fan_control/grind_detect.py`: RPM variance + acoustic features (crest, 1–2k/2–4k bands, flatness); `grind-sample` CLI; `refine()` F1 threshold sweep; optional fan-floor offset on grind.
+  - `scripts/thermal-guard`, `scripts/grind-sample` (readlink -f PYTHONPATH); PATH symlinks.
+  - Cinnamon applet `assets/cinnamon/fan-control@local` installed + `enabled-applets`; tray icon `set_icon_name("fan-control")` + hicolor SVG (XApp has no set_icon).
+- **reverse:** `systemctl disable --now thermal-guard.service`; remove `/etc/systemd/system/thermal-guard.service`; remove applet from `enabled-applets` and `~/.local/share/cinnamon/applets/fan-control@local`; restore `tray.py` icon name; `thermal-guard --restore`.
+- **verify:** pytest **65 passed**; flake8/mypy/shellcheck 0; `thermal-guard` active and applied (observed level 4→1, max_perf 25→85, pkg 100→90°C); `grind-sample --once` JSON with rpm3=600; enforcer still active; applet files + enabled-applets entry present; tray process may need panel-side visibility check (ISS-004).
+- **side_effects:** CPU/GPU clocks capped when hot (performance drop intentional). Root service writes intel_pstate + nvidia-smi. Mic capture via arecord (user). Package can still hit 97–100 under multi-agent load before throttle catches up (2s interval).

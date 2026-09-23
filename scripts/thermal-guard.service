@@ -1,0 +1,12 @@
+[Unit]
+Description=Thermal guard (temp → CPU/GPU clock throttle)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/user/fan_control/scripts/thermal-guard.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

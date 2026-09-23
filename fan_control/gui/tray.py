@@ -235,8 +235,9 @@ class FanControlTray:
         self.menu = self._build_menu()
         icon = XApp.StatusIcon()
         icon.set_name("fan-control")
-        # Use a themed icon that exists on Mint/Cinnamon (Papirus has fan icons).
-        icon.set_icon_name("indicator-sensors-fan")
+        # XApp.StatusIcon only has set_icon_name (themed lookup).
+        # Nordzy lacks indicator-sensors-fan — ship fan-control into hicolor.
+        icon.set_icon_name("fan-control")
         icon.set_tooltip_text(f"Fan Control {FC_VERSION}")
         icon.set_secondary_menu(self.menu)
         icon.connect("activate", self._on_activate_icon)

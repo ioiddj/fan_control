@@ -76,6 +76,41 @@ screenshot.
 
 ---
 
+---
+
+## ISS-005 — Thermal guard level oscillates under bursty load
+
+- **status:** `open` · **severity:** `medium` · **date:** 2026-09-23
+- **tags:** thermal, throttle, hysteresis
+
+**What:** With `thermal-guard.service` active, level flaps 1↔4 as package swings 90–100°C under opencode bursts (2s sample). `max_perf` toggles 25↔85. Protects hardware but may feel uneven.
+
+**Potential fix:** Longer sample interval under level>0; PID-style max_perf; raise exit hold; lower warn thresholds to enter earlier and stay.
+
+---
+
+## ISS-006 — Grind acoustic path returns zero features (mic silence)
+
+- **status:** `open` · **severity:** `medium` · **date:** 2026-09-23
+- **tags:** grind, acoustic, mic
+
+**What:** `grind-sample --once` returns `rms=0 crest=0` while `rpm3=600` (fan held off). Mic path may need default source selection, higher gain, or fan-on samples. Detector falls back to RPM-only score when features are zero.
+
+**Potential fix:** List/select default ALSA/PipeWire source; capture while fan is intentionally run at grind-prone PWM for labeled baseline; document quiet-room vs laptop-fan-on protocol.
+
+---
+
+## ISS-004 addendum — Cinnamon applet installed (panel visibility unconfirmed)
+
+- **status:** `open` · **severity:** `medium` · **date:** 2026-09-23
+- **tags:** tray, cinnamon, desktop
+
+**What:** XApp.StatusIcon lacks `set_icon` (only `set_icon_name`); fixed to themed `fan-control` SVG in hicolor. Panel applet `fan-control@local` added to `enabled-applets`. Operator should confirm **either** panel label (`CPU …°C …`) **or** tray icon after Cinnamon reload/applet add via Add Applets.
+
+**Potential fix:** If still invisible: Add Applets → Fan Control; or `cinnamon --replace` once; or Gtk.StatusIcon fallback.
+
+---
+
 ## Backlog / parked
 
 | id | note |

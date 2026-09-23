@@ -1,0 +1,394 @@
+"""Thermal guard — throttle CPU/GPU clocks from temperature, any fan state.
+
+Independent of fan control: works when fans are maxed, off, or grinding.
+Root required for intel_pstate + nvidia-smi writes.
+
+Policy (hysteresis on exit):
+  level 0  all clear          full clocks
+  level 1  warn ≥ warn_c      no turbo, max_perf ≤ 85
+  level 2  hot ≥ hot_c        max_perf ≤ 60, no turbo, GPU -25% clocks
+  level 3  crit ≥ crit_c      max_perf ≤ 40, no turbo, GPU power cap 50%
+  level 4  emergency ≥ emg_c  max_perf ≤ 25, no turbo, GPU min clocks
+
+Exit: cool ≤ exit_c for hold_s consecutive samples → step down one level.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+STATE_PATH = Path("/tmp/thermal_guard_state.json")
+LOG_PATH = Path("/tmp/thermal_guard.log")
+PID_PATH = Path("/tmp/thermal_guard.pid")
+
+HWMON_GLOB = "/sys/class/hwmon/hwmon*"
+CPU_BASE = Path("/sys/devices/system/cpu")
+INTEL_PSTATE = CPU_BASE / "intel_pstate"
+
+
+def _read_int(path: Path) -> int | None:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_int(path: Path, value: int) -> bool:
+    try:
+        path.write_text(str(value))
+        return True
+    except (OSError, PermissionError):
+        return False
+
+
+def read_package_c() -> float | None:
+    """Highest coretemp reading (package or cores), °C."""
+    best: float | None = None
+    for d in glob.glob(HWMON_GLOB):
+        name_p = Path(d) / "name"
+        try:
+            name = name_p.read_text().strip()
+        except OSError:
+            continue
+        if name != "coretemp":
+            continue
+        for tf in Path(d).glob("temp*_input"):
+            v = _read_int(tf)
+            if v is None:
+                continue
+            c = v / 1000.0
+            if 0 < c < 150 and (best is None or c > best):
+                best = c
+    return best
+
+
+def read_dell_cpu_gpu_c() -> tuple[float | None, float | None]:
+    """dell_smm labeled CPU and GPU temps."""
+    cpu = gpu = None
+    for d in glob.glob(HWMON_GLOB):
+        try:
+            if (Path(d) / "name").read_text().strip() != "dell_smm":
+                continue
+        except OSError:
+            continue
+        labels = {}
+        for lf in Path(d).glob("temp*_label"):
+            idx = lf.name[4:lf.name.index("_")]
+            labels[idx] = lf
+        for idx, lf in labels.items():
+            try:
+                lab = lf.read_text().strip().lower()
+            except OSError:
+                continue
+            v = _read_int(Path(d) / f"temp{idx}_input")
+            if v is None:
+                continue
+            c = v / 1000.0
+            if lab == "cpu":
+                cpu = c
+            elif lab == "gpu":
+                gpu = c
+    return cpu, gpu
+
+
+def read_nvidia_c() -> float | None:
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=3,
+            stderr=subprocess.DEVNULL,
+        )
+        return float(out.strip().splitlines()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    warn_c: float = 90.0
+    hot_c: float = 95.0
+    crit_c: float = 97.0
+    emg_c: float = 99.0
+    exit_c: float = 85.0
+    hold_s: float = 8.0
+
+
+# Level → (cpu_max_perf_pct, no_turbo, gpu_clock_pct or None, gpu_power_frac or None)
+LEVEL_ACTIONS: dict[int, dict] = {
+    0: {"max_perf": 100, "no_turbo": 0, "gpu_clock_pct": None, "gpu_power_frac": None},
+    1: {"max_perf": 85, "no_turbo": 1, "gpu_clock_pct": None, "gpu_power_frac": None},
+    2: {"max_perf": 60, "no_turbo": 1, "gpu_clock_pct": 75, "gpu_power_frac": None},
+    3: {"max_perf": 40, "no_turbo": 1, "gpu_clock_pct": 50, "gpu_power_frac": 0.5},
+    4: {"max_perf": 25, "no_turbo": 1, "gpu_clock_pct": 40, "gpu_power_frac": 0.4},
+}
+
+
+def level_for_temps(pkg: float, gpu: float | None, th: Thresholds) -> int:
+    """Max level from any critical temperature."""
+    hottest = pkg
+    if gpu is not None:
+        hottest = max(hottest, gpu)
+    if hottest >= th.emg_c:
+        return 4
+    if hottest >= th.crit_c:
+        return 3
+    if hottest >= th.hot_c:
+        return 2
+    if hottest >= th.warn_c:
+        return 1
+    return 0
+
+
+def exit_level_ok(cool_for_s: float, th: Thresholds) -> bool:
+    return cool_for_s >= th.hold_s
+
+
+@dataclass
+class ThermalGuard:
+    th: Thresholds = Thresholds()
+    level: int = 0
+    cool_since: float | None = None
+    applied: dict | None = None
+    sample_interval: float = 2.0
+
+    def sample_temps(self) -> tuple[float, float | None]:
+        pkg = read_package_c()
+        if pkg is None:
+            pkg = 0.0
+        dell_cpu, dell_gpu = read_dell_cpu_gpu_c()
+        # Prefer hottest of package vs dell CPU (they track closely)
+        if dell_cpu is not None:
+            pkg = max(pkg, dell_cpu)
+        gpu = dell_gpu
+        nv = read_nvidia_c()
+        if nv is not None:
+            gpu = nv if gpu is None else max(gpu, nv)
+        return pkg, gpu
+
+    def evaluate(self, now: float | None = None) -> int:
+        now = time.monotonic() if now is None else now
+        pkg, gpu = self.sample_temps()
+        target = level_for_temps(pkg, gpu, self.th)
+
+        if target > self.level:
+            self.level = target
+            self.cool_since = None
+        elif target < self.level:
+            if self.cool_since is None:
+                self.cool_since = now
+            cool_for = now - self.cool_since
+            if exit_level_ok(cool_for, self.th):
+                self.level = target
+                self.cool_since = None if target == 0 else self.cool_since
+        else:
+            self.cool_since = None if target == self.level and target > 0 and pkg >= self.th.warn_c else self.cool_since
+            if pkg < self.th.exit_c and (gpu is None or gpu < self.th.exit_c):
+                if self.cool_since is None and self.level > 0:
+                    self.cool_since = now
+                if self.level > 0 and exit_level_ok(now - (self.cool_since or now), self.th):
+                    self.level -= 1
+                    if self.level == 0:
+                        self.cool_since = None
+            else:
+                self.cool_since = None
+        return self.level
+
+    def apply(self) -> bool:
+        action = LEVEL_ACTIONS[self.level]
+        if self.applied == action and self.level > 0:
+            # still re-assert each tick (EC/OS may reset)
+            pass
+        ok = True
+        ok = _write_int(INTEL_PSTATE / "max_perf_pct", action["max_perf"]) and ok
+        ok = _write_int(INTEL_PSTATE / "no_turbo", action["no_turbo"]) and ok
+        ok = self._apply_gpu(action) and ok
+        self.applied = dict(action)
+        return ok
+
+    def _apply_gpu(self, action: dict) -> bool:
+        pct = action["gpu_clock_pct"]
+        frac = action["gpu_power_frac"]
+        if pct is None and frac is None:
+            # Only reset clocks when returning to level 0/1 without explicit cap
+            if self.level <= 1:
+                self._nvidia(["-rgc"])
+            return True
+        if frac is not None:
+            self._nvidia_power_frac(frac)
+        if pct is not None:
+            # Lock graphics clocks to pct% of current max (driver units MHz)
+            self._nvidia_clock_pct(pct)
+        return True
+
+    @staticmethod
+    def _nvidia(args: list[str]) -> bool:
+        try:
+            r = subprocess.run(
+                ["nvidia-smi", *args],
+                capture_output=True,
+                timeout=5,
+            )
+            return r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _nvidia_power_frac(self, frac: float) -> bool:
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=power.limit", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=3,
+                stderr=subprocess.DEVNULL,
+            )
+            # power.limit may be N/A when already constrained; use max_limit
+            if "N/A" in out:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=power.max_limit", "--format=csv,noheader,nounits"],
+                    text=True,
+                    timeout=3,
+                    stderr=subprocess.DEVNULL,
+                )
+            watts = int(float(out.strip().splitlines()[0]) * frac)
+            return self._nvidia(["-pl", str(max(50, watts))])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return False
+
+    def _nvidia_clock_pct(self, pct: int) -> bool:
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=clocks.max.graphics,clocks.min.graphics",
+                 "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=3,
+                stderr=subprocess.DEVNULL,
+            )
+            parts = [p.strip() for p in out.strip().split(",")]
+            mx, mn = int(parts[0]), int(parts[1])
+            cap = mn + int((mx - mn) * pct / 100)
+            return self._nvidia(["-lgc", f"{mn},{max(mn, cap)}"])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return False
+
+    def snapshot(self, pkg: float, gpu: float | None) -> dict:
+        return {
+            "ts": time.time(),
+            "level": self.level,
+            "pkg_c": round(pkg, 1),
+            "gpu_c": None if gpu is None else round(gpu, 1),
+            "actions": LEVEL_ACTIONS[self.level],
+            "cool_since": self.cool_since,
+        }
+
+    def restore_full(self) -> None:
+        self.level = 0
+        _write_int(INTEL_PSTATE / "max_perf_pct", 100)
+        _write_int(INTEL_PSTATE / "no_turbo", 0)
+        self._nvidia(["-rgc"])
+
+
+def log(msg: str) -> None:
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    print(line, flush=True)
+    try:
+        with open(LOG_PATH, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def run_loop(guard: ThermalGuard) -> None:
+    PID_PATH.write_text(str(os.getpid()))
+    last_level: int | None = None
+
+    def _sig(_s, _f):
+        log("SIGTERM — restoring full clocks")
+        guard.restore_full()
+        PID_PATH.unlink(missing_ok=True)
+        STATE_PATH.unlink(missing_ok=True)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _sig)
+    signal.signal(signal.SIGINT, _sig)
+
+    log(
+        f"START warn={guard.th.warn_c} hot={guard.th.hot_c} "
+        f"crit={guard.th.crit_c} emg={guard.th.emg_c} exit={guard.th.exit_c}"
+    )
+    while True:
+        pkg, gpu = guard.sample_temps()
+        level = guard.evaluate()
+        ok = guard.apply()
+        snap = guard.snapshot(pkg, gpu)
+        snap["apply_ok"] = ok
+        try:
+            STATE_PATH.write_text(json.dumps(snap, indent=2))
+        except OSError:
+            pass
+        if level != last_level:
+            log(f"LEVEL={level} pkg={pkg:.1f} gpu={gpu} apply_ok={ok}")
+            last_level = level
+        time.sleep(guard.sample_interval)
+
+
+def show_status() -> int:
+    if not STATE_PATH.exists():
+        print("thermal-guard: not running")
+        return 1
+    try:
+        print(STATE_PATH.read_text())
+    except OSError as e:
+        print(f"thermal-guard: {e}")
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Thermal guard — temp→clock throttle")
+    p.add_argument("--status", action="store_true")
+    p.add_argument("--once", action="store_true", help="single evaluate+apply+exit")
+    p.add_argument("--restore", action="store_true", help="full clocks and exit")
+    p.add_argument("--warn", type=float, default=90.0)
+    p.add_argument("--hot", type=float, default=95.0)
+    p.add_argument("--crit", type=float, default=97.0)
+    p.add_argument("--emg", type=float, default=99.0)
+    p.add_argument("--exit", dest="exit_c", type=float, default=85.0)
+    p.add_argument("--interval", type=float, default=2.0)
+    args = p.parse_args(argv)
+
+    if args.status:
+        return show_status()
+    if args.restore:
+        ThermalGuard().restore_full()
+        log("restored full clocks manually")
+        return 0
+
+    th = Thresholds(
+        warn_c=args.warn,
+        hot_c=args.hot,
+        crit_c=args.crit,
+        emg_c=args.emg,
+        exit_c=args.exit_c,
+    )
+    guard = ThermalGuard(th=th, sample_interval=args.interval)
+    if args.once:
+        pkg, gpu = guard.sample_temps()
+        guard.evaluate()
+        ok = guard.apply()
+        print(json.dumps(guard.snapshot(pkg, gpu) | {"apply_ok": ok}))
+        return 0 if ok else 1
+    run_loop(guard)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

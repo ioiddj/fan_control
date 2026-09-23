@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Bootstrap grind-sample from repo (mic + sensors; user-level).
+set -euo pipefail
+SRC="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SRC")/.." && pwd)"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 -m fan_control.grind_detect "$@"
