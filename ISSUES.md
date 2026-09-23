@@ -71,6 +71,10 @@ visible desklet/applet/taskbar control. Desktop+autostart entries installed;
 icon name set to themed `indicator-sensors-fan`. Visibility not confirmed via
 screenshot.
 
+**Mitigation landed:** Cinnamon applet `fan-control@local` (panel label + menu) +
+tray `set_icon_name("fan-control")` with hicolor SVG. **Open:** operator must confirm
+panel icon after Cinnamon reload / Add Applets.
+
 **Potential fix:** Confirm Cinnamon status-area registration; fall back to
 `Gtk.StatusIcon`/Ayatana AppIndicator; or ship a Cinnamon applet `.json`.
 
