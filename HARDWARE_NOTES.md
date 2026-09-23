@@ -27,10 +27,14 @@ blade is not moving air. It's spinning but producing no airflow. This means:
 ### GOOD: CPU max, GPU off
 ```bash
 sudo python3 scripts/fan_daemon.py --cpu-max --gpu-off
+# or: fanctl apply --profile "Broken GPU Fan" --execute
+# tray: "GPU Fan OFF (hold)"
 ```
-- fan1 (CPU/LEFT): 7300 rpm, temps 82-86°C
-- fan3 (GPU/RIGHT): 1100 rpm (EC ignores off, but harmless)
-- Safe for sustained workloads
+- fan1 (CPU/LEFT): ~7200–7400 rpm, package 80–91°C under load
+- fan3 (GPU/RIGHT): ~500 rpm EC floor (pwm reads 0) — grinding fan held off
+- **Write order matters:** on-fans first, off-fans last (same as fan_daemon).
+- fan-enforcer must be the sole holder (do not also run fan_daemon).
+- User intent file: `~/.config/fan_control/desired.json` (enforcer loads it first).
 
 ### BAD: CPU off, GPU max
 ```bash
@@ -42,10 +46,13 @@ sudo python3 scripts/fan_daemon.py --cpu-off --gpu-max
 
 ## EC Quirks
 - Dell EC periodically reverts fans to auto mode — daemon re-applies every 1.5s
-- EC ignores pwm=0 for fan3 (GPU) — fan stays at ~600-1100 rpm regardless
+- EC floor for fan3 off: ~500 rpm (never absolute zero in software)
+- PWM duty register is shared-looking, but **order sticks**: write on-fans
+  first (fan1 last), then off-fans (pwm=0 + cooling level 0)
 - Discrete levels (via cooling device) are more reliable than raw PWM
 - `dell_smm_hwmon force=1` required to load module
 - Sudden PWM changes can trigger bearing catch — all transitions must be smooth
+- **One holder only:** fan-enforcer *or* fan_daemon — never both (they fight)
 
 ## Available Tools
 

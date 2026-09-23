@@ -92,12 +92,12 @@ def test_check_profile_safety_forces_compensation():
     assert notes, "expected a compensation note"
 
 
-def test_check_profile_safety_notes_shared_pwm_when_gpu_off_cpu_max():
-    """GPU-off + CPU-max still gets a shared-PWM note (no independent stop)."""
+def test_check_profile_safety_notes_gpu_off_holds_floor():
+    """GPU-off + CPU-max notes the hold/EC-floor path (not 'unavailable')."""
     fans, notes, refusal = config.check_profile_safety({1: 255, 3: 0})
     assert refusal is None
     assert fans == {1: 255, 3: 0}
-    assert any("shared PWM" in n for n in notes)
+    assert any("held off" in n for n in notes)
 
 
 def test_check_profile_safety_leaves_sane_profiles():
@@ -134,8 +134,11 @@ def test_apply_fan_routing():
         pwm.assert_called_once_with("/fake", 1, 100)
 
 
-def test_apply_fans_shared_pwm_never_writes_zero_when_cpu_on():
-    """Broken-GPU-fan map must hold shared duty 255 — never zero the bus."""
+def test_apply_fans_gpu_off_writes_on_then_off():
+    """Broken-GPU-fan map: CPU gets max, GPU gets 0 after on-fans.
+
+    Order is asserted via call order: fan1 duty before fan3 zero.
+    """
     with patch.object(hardware, "set_manual", return_value=True), patch.object(
         hardware, "set_pwm", return_value=True
     ) as pwm, patch.object(hardware, "set_fan_level", return_value=True) as level, patch.object(
@@ -143,15 +146,17 @@ def test_apply_fans_shared_pwm_never_writes_zero_when_cpu_on():
     ):
         assert hardware.apply_fans("/fake", {1: 255, 3: 0}) is True
 
-    for call in pwm.call_args_list:
-        assert call.args[2] != 0, f"wrote zero pwm: {call}"
-    assert pwm.call_count >= 2
-    for call in level.call_args_list:
-        assert call.args[2] != 0, f"wrote zero level: {call}"
-    # off-intent fan must also get level 2 (stale 0 would leave it dead)
-    assert any(c.args[1] == 3 and c.args[2] == 2 for c in level.call_args_list), [
-        c.args for c in level.call_args_list
-    ]
+    # fan1 driven to 255
+    assert any(c.args[1] == 1 and c.args[2] == 255 for c in pwm.call_args_list)
+    # fan3 zeroed
+    assert any(c.args[1] == 3 and c.args[2] == 0 for c in pwm.call_args_list)
+    # on-fans before off-fans: last pwm write must be fan3=0
+    assert pwm.call_args_list[-1].args[1] == 3
+    assert pwm.call_args_list[-1].args[2] == 0
+    # fan1 also gets level 2
+    assert any(c.args[1] == 1 and c.args[2] == 2 for c in level.call_args_list)
+    # fan3 gets level 0
+    assert any(c.args[1] == 3 and c.args[2] == 0 for c in level.call_args_list)
 
 
 def test_apply_fans_all_off_writes_zero():

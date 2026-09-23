@@ -29,6 +29,7 @@ from . import config, hardware
 PROGRAM = "fanctl"
 VERSION = "0.2.0"
 DESIRED_PATH = Path(os.environ.get("FAN_DESIRED_STATE", "/etc/fan-control/desired.json"))
+USER_DESIRED_PATH = Path.home() / ".config" / "fan_control" / "desired.json"
 ENFORCER_UNIT = "fan-enforcer.service"
 LOG_FILE = Path(os.environ.get(
     "FANCTL_LOG", str(Path.home() / ".config/fan_control/logs/fanctl.log")))
@@ -70,10 +71,10 @@ EXIT STATUS
   4  triage unhealthy (findings need attention)
 
 SHARED PWM (Dell m15 R2 — critical)
-  pwm1 and pwm3 are one EC duty. Writing one fan off zeros both.
-  Cooling level 0 on one fan zeros the bus. Independent GPU-off is
-  unavailable; GPU-off intent holds the shared duty at max(pwm) among
-  fans that must stay on. Never write duty/level 0 unless ALL fans off.
+  Write order sticks: on-fans first (fan1 last), then off-fans
+  (pwm=0 + cooling level 0). GPU fan-off holds the grinding fan at
+  the EC floor (~500 rpm) while the CPU fan stays at max. Never
+  command the CPU fan off while another fan must stay on.
 
 FAN TARGETS
   Index from `status` (1, 3 on this unit) or keywords:
@@ -138,12 +139,30 @@ def _package_temp_c(temps: dict[str, float]) -> Optional[float]:
     return None
 
 
+def _desired_candidates() -> list[Path]:
+    paths = [USER_DESIRED_PATH, DESIRED_PATH]
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in paths:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
 def _load_desired() -> Optional[dict[int, dict]]:
-    if not DESIRED_PATH.exists():
-        return None
-    try:
-        raw = json.loads(DESIRED_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
+    """Load desired state — user file wins over system file."""
+    raw: Any = None
+    used: Optional[Path] = None
+    for path in _desired_candidates():
+        try:
+            raw = json.loads(path.read_text())
+            used = path
+            break
+        except (OSError, json.JSONDecodeError):
+            continue
+    if raw is None or used is None:
         return None
     fans = raw.get("fans") if isinstance(raw, dict) else None
     if not isinstance(fans, dict):
@@ -165,11 +184,16 @@ def _load_desired() -> Optional[dict[int, dict]]:
 
 
 def _enforcer_info() -> dict[str, Any]:
+    active_path = DESIRED_PATH
+    for p in _desired_candidates():
+        if p.exists():
+            active_path = p
+            break
     info: dict[str, Any] = {
         "unit": ENFORCER_UNIT,
         "active": None,
-        "desired_path": str(DESIRED_PATH),
-        "desired_exists": DESIRED_PATH.exists(),
+        "desired_path": str(active_path),
+        "desired_exists": active_path.exists(),
     }
     try:
         proc = subprocess.run(
@@ -218,17 +242,25 @@ def _plan_shared(fans: dict[int, int]) -> dict[str, Any]:
     autos = [i for i, v in fans.items() if v < 0]
     if not offs and not on:
         return {"mode": "auto", "fans": {str(i): "auto" for i in autos}}
+    # CPU-off while another fan is on is coerced to CPU-max by safety;
+    # still reflect that in the plan text if it somehow appears here.
+    if 1 in offs and on:
+        offs = [i for i in offs if i != 1]
+        on.setdefault(1, 255)
     shared = max(on.values()) if on else 0
     plan: dict[str, str] = {}
-    for i in sorted(on):
-        plan[str(i)] = f"pwm={shared}"
-    if shared == 0:
+    for i in sorted(on, key=lambda x: (x == 1, x)):
+        plan[str(i)] = f"pwm={on[i]}"
+    if offs:
+        mode = "cpu-max+gpu-off" if on else "all-off"
         for i in sorted(offs):
-            plan[str(i)] = "pwm=0 (all-off)"
+            note = "all-off" if not on else "off after on-fans (EC floor ~500 rpm)"
+            plan[str(i)] = f"pwm=0 ({note})"
     else:
-        for i in sorted(offs):
-            plan[str(i)] = f"pwm={shared} (shared duty; independent off unavailable)"
-    return {"mode": "shared-duty" if shared else "all-off", "shared_pwm": shared, "fans": plan}
+        mode = "duty"
+    if autos and not on and not offs:
+        mode = "auto"
+    return {"mode": mode, "shared_pwm": shared, "fans": plan}
 
 
 # ── commands ───────────────────────────────────────────────────────────────
@@ -327,28 +359,85 @@ def cmd_triage(args: argparse.Namespace) -> int:
     if not state.fans:
         add("fans", "fail", "no fans discovered")
     else:
+        desired_off_now = {
+            int(k) for k, v in (desired or {}).items()
+            if isinstance(v, dict) and v.get("off")
+        }
         for f in state.fans:
             level = hardware.get_fan_level(f.index)
-            should_spin = f.pwm > 0 or (level or 0) > 0 or f.pwm_enable == 2
-            if f.rpm < 100 and should_spin:
-                add(f"fan{f.index}", "fail",
-                    f"{f.label}: commanded on but rpm={f.rpm}")
-            elif f.rpm < 100 and not should_spin:
+            # Shared-PWM: pwm register may read 0 while RPM proves motion.
+            spinning = f.rpm >= 200
+            commanded_on = (
+                f.pwm > 0 or (level or 0) > 0 or f.pwm_enable == 2 or spinning
+            )
+            if spinning:
+                add(f"fan{f.index}", "pass",
+                    f"{f.label}: {f.rpm} rpm pwm={f.pwm} level={level}")
+            elif f.index in desired_off_now:
+                add(f"fan{f.index}", "pass",
+                    f"{f.label}: held off (desired-off, pwm={f.pwm})")
+            elif not commanded_on:
                 add(f"fan{f.index}", "warn",
                     f"{f.label}: stopped (pwm={f.pwm}, level={level})")
             else:
-                add(f"fan{f.index}", "pass",
-                    f"{f.label}: {f.rpm} rpm pwm={f.pwm} level={level}")
+                add(f"fan{f.index}", "fail",
+                    f"{f.label}: commanded on but rpm={f.rpm}")
 
-    # 3. shared-PWM: one fan pwm 0 while the other is hot duty + spinning
+    # 3. shared-PWM: only fail when a non-off fan is stopped or CPU is dead.
     pwms = {f.index: f.pwm for f in state.fans}
-    if len(pwms) >= 2 and 0 in pwms.values() and any(v > 0 for v in pwms.values()):
+    desired_off = {
+        int(k) for k, v in (desired or {}).items()
+        if isinstance(v, dict) and v.get("off")
+    }
+    rpms = {f.index: f.rpm for f in state.fans}
+    # CPU dead while anything else spins → fail
+    if rpms.get(1, 0) < 100 and any(
+        v >= 100 for i, v in rpms.items() if i != 1
+    ):
         add("shared_pwm", "fail",
-            f"mixed pwm values {pwms} on shared EC bus (one write zeros both)")
+            f"CPU fan stopped while others spin; rpms={rpms}")
+    # Desired-off fan still spinning above floor when it should be stopped
+    # (allow EC floor: fail only if desired-off fan spins like it's driven)
+    elif any(
+        i in desired_off and rpms.get(i, 0) > 1500 for i in desired_off
+    ):
+        bad = {i: rpms.get(i) for i in desired_off if rpms.get(i, 0) > 1500}
+        add("shared_pwm", "warn", f"desired-off fan still fast: {bad}")
+    elif 0 in pwms.values() and any(v > 0 for v in pwms.values()):
+        # Mixed pwm reads with at least one fan spinning — expected under
+        # shared register + intentional off; pass with evidence.
+        add("shared_pwm", "pass",
+            f"mixed pwm {pwms} rpms={rpms} (shared bus + off-intent)")
+    else:
+        add("shared_pwm", "pass", f"pwms={pwms} rpms={rpms}")
 
-    # 4. safety of current live duty (CPU fan off is never OK)
-    live_map = {f.index: f.pwm for f in state.fans}
-    if live_map:
+    # 4. safety of live duty — RPM-aware: spinning CPU fan is not "off"
+    # even when shared PWM register reads 0.
+    live_map = {}
+    for f in state.fans:
+        if f.pwm_enable == 2:
+            live_map[f.index] = -1  # AUTO
+        elif f.rpm >= 200 and f.pwm == 0:
+            live_map[f.index] = 255  # spinning hard → treat as on (shared read)
+        elif f.rpm >= 200 and f.index == 1:
+            live_map[f.index] = max(f.pwm, 1)
+        else:
+            live_map[f.index] = f.pwm
+    # CPU at 0 RPM is always unsafe regardless of map
+    if live_map and any(
+        f.index == 1 and f.rpm < 100 for f in state.fans
+    ):
+        # only refuse if CPU truly stopped
+        cpu = next((f for f in state.fans if f.index == 1), None)
+        if cpu is not None and cpu.rpm < 100 and cpu.pwm_enable != 2:
+            add("safety", "fail", "refused: CPU fan off would overheat the CPU")
+        elif live_map:
+            _, _, refusal = _safety(live_map)
+            if refusal:
+                add("safety", "fail", refusal)
+            else:
+                add("safety", "pass", "live map passes safety policy")
+    elif live_map:
         _, _, refusal = _safety(live_map)
         if refusal:
             add("safety", "fail", refusal)
@@ -374,28 +463,39 @@ def cmd_triage(args: argparse.Namespace) -> int:
     else:
         add("enforcer", "warn", f"fan-enforcer.service is {act}")
 
-    # 7. desired vs actual (shared: off-intent holds max duty among on-fans)
+    # 7. desired vs actual — RPM-aware on shared bus
     if desired:
-        on_pwms = [
-            int((desired.get(str(f.index)) or {}).get("pwm", 0) or 0)
-            for f in state.fans
-            if not (desired.get(str(f.index)) or {}).get("off")
-        ]
-        shared_want = max(on_pwms) if on_pwms else 0
         mismatch = []
         for f in state.fans:
             spec = desired.get(str(f.index))
             if not spec:
                 continue
-            want = shared_want if spec.get("off") else int(spec.get("pwm", 0) or 0)
+            if spec.get("auto"):
+                if f.pwm_enable != 2:
+                    mismatch.append(
+                        f"fan{f.index}: actual enable={f.pwm_enable} desired=auto"
+                    )
+                continue
+            want_off = spec.get("off") or int(spec.get("pwm", 0) or 0) == 0
+            if want_off:
+                # Off intent: pass if stopped OR slow EC floor (≤1500 rpm).
+                if f.rpm > 1500:
+                    mismatch.append(
+                        f"fan{f.index}: desired off but rpm={f.rpm}"
+                    )
+                continue
+            want = int(spec.get("pwm", 0) or 0)
+            # On intent: RPM is ground truth when shared PWM reads 0.
+            if f.rpm >= 200 or f.pwm == want:
+                continue
             if f.pwm != want:
                 mismatch.append(f"fan{f.index}: actual={f.pwm} desired={want}")
         if mismatch:
             add("desired", "warn", "; ".join(mismatch))
         else:
-            add("desired", "pass", "actual PWM matches desired.json (shared rules)")
+            add("desired", "pass", "desired matches (RPM-aware)")
     else:
-        add("desired", "warn", f"no desired state at {DESIRED_PATH}")
+        add("desired", "warn", "no desired state (user or system file)")
 
     fails = [c for c in checks if c["status"] == "fail"]
     warns = [c for c in checks if c["status"] == "warn"]

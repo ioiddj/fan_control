@@ -175,12 +175,12 @@ def set_auto(hwmon_path: str, fan_index: int) -> bool:
 
 
 def set_fan_off(hwmon_path: str, fan_index: int) -> bool:
-    """Turn a fan completely off (PWM + discrete EC level).
+    """Command a single fan to stop.
 
-    On m15 R2 the PWM duty is *shared*: writing pwm3=0 also zeros pwm1
-    and zeroing one cooling level zeros the others. Refuse a partial
+    On m15 R2 the PWM duty is shared: a bare off write can re-drive or
+    stall the other fan depending on write order. Refuse a *bare* partial
     shutdown that would leave another fan dead while it still needs air.
-    Use :func:`apply_fans` for multi-fan profiles.
+    Use :func:`apply_fans` for multi-fan profiles (on-fans first, then off).
     """
     hw = Path(hwmon_path)
     others_on = False
@@ -193,7 +193,7 @@ def set_fan_off(hwmon_path: str, fan_index: int) -> bool:
             others_on = True
             break
     if others_on:
-        # Shared bus: independent off would kill the other fan too.
+        # Shared bus: bare independent off is unsafe — use apply_fans.
         return False
     set_manual(hwmon_path, fan_index, True)
     ok = set_pwm(hwmon_path, fan_index, 0)
@@ -277,8 +277,12 @@ def apply_fans(hwmon_path: str, fans: dict[int, int]) -> bool:
     """Apply a whole profile safely on shared-PWM EC hardware.
 
     ``fans``: fan_index -> pwm (-1 auto, 0 off, 1-255 duty).
-    Writes one shared duty = max(pwm) among fans that stay on.
-    Never writes duty/level 0 unless every fan is off or auto-only.
+
+    Write order matters on m15 R2 (same as fan_daemon GOOD config):
+    on-fans first (fan1 last among them), then off-fans with pwm=0 and
+    cooling level 0. A grinding GPU fan can be held at the EC floor
+    (~500 rpm) without killing CPU cooling. Never command fan1 off
+    while another fan must stay on.
     """
     if not fans:
         return False
@@ -287,6 +291,12 @@ def apply_fans(hwmon_path: str, fans: dict[int, int]) -> bool:
     offs = [i for i, v in fans.items() if v == 0]
     on = {i: v for i, v in fans.items() if v > 0}
 
+    # Refuse CPU-off while any other fan is commanded on.
+    if 1 in offs and on:
+        offs = [i for i in offs if i != 1]
+        # leave fan1 out of offs — do not zero the CPU fan here
+        on.setdefault(1, 255)
+
     # Auto-only profile
     if not offs and not on:
         ok = True
@@ -294,31 +304,28 @@ def apply_fans(hwmon_path: str, fans: dict[int, int]) -> bool:
             ok = set_auto(hwmon_path, i) and ok
         return ok
 
-    shared = max(on.values()) if on else (0 if offs else 0)
-    # Mixed auto + duty: hold duty for non-auto fans; leave autos alone
-    # after setting shared manual duty for the fans that need it.
     ok = True
-    for i in sorted(on):
-        set_manual(hwmon_path, i, True)
-        ok = set_pwm(hwmon_path, i, shared) and ok
-        if shared >= 255:
-            set_fan_level(hwmon_path, i, 2)
+    if on:
+        # On-fans first; fan1 last so CPU duty wins a shared write.
+        for i in sorted(on, key=lambda x: (x == 1, x)):
+            duty = on[i]
+            set_manual(hwmon_path, i, True)
+            ok = set_pwm(hwmon_path, i, duty) and ok
+            if duty >= 255:
+                set_fan_level(hwmon_path, i, 2)
 
-    if shared == 0:
-        # Everyone off — safe to zero the bus and cooling levels.
+    if offs and on:
+        # Partial off: after on-fans are driven, park off-fans at 0.
         for i in sorted(offs):
             set_manual(hwmon_path, i, True)
             ok = set_pwm(hwmon_path, i, 0) and ok
             set_fan_level(hwmon_path, i, 0)
-    else:
-        # Partial "off" cannot be honoured without killing the bus.
-        # Hold shared duty on off-intent fans too; bump their discrete
-        # level as well so a stale level 0 cannot leave them dead.
+    elif offs and not on:
+        # Everyone off (or off + auto only) — safe to zero the bus.
         for i in sorted(offs):
             set_manual(hwmon_path, i, True)
-            set_pwm(hwmon_path, i, shared)
-            if shared >= 255:
-                set_fan_level(hwmon_path, i, 2)
+            ok = set_pwm(hwmon_path, i, 0) and ok
+            set_fan_level(hwmon_path, i, 0)
 
     for i in autos:
         # Auto after manual would flip the shared EC — skip when mixed.

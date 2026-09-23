@@ -569,8 +569,11 @@ class FanControlApp(App):
     def action_fan3_off(self) -> None:
         if h := self._require():
             self._snap()
-            hardware.set_fan_off(h, 3)
-            config.append_log("fan3 off")
+            # Profile apply: on-fans first (CPU max), then GPU off — same
+            # order as fan_daemon GOOD config. set_fan_off alone refuses
+            # while fan1 spins (shared-bus safety).
+            hardware.apply_fans(h, {1: 255, 3: 0})
+            config.append_log("gpu off (hold)")
             self.call_later(self._refresh)
 
     def action_fan3_max(self) -> None:

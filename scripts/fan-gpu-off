@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Hold GPU/Video fan OFF while CPU fan runs max (grinding-fan config).
+# Writes user desired state, applies once via enforcer, ensures service is up.
+set -Eeuo pipefail
+
+REPO="${FAN_CONTROL_REPO:-$HOME/fan_control}"
+USER_DESIRED="$HOME/.config/fan_control/desired.json"
+SYS_DESIRED="/etc/fan-control/desired.json"
+ENFORCER_UNIT="fan-enforcer.service"
+
+log() { printf '%s %s\n' "$(date -Is)" "$*"; }
+
+mkdir -p "$(dirname "$USER_DESIRED")"
+cat > "$USER_DESIRED" <<'JSON'
+{
+  "fans": {
+    "1": {"pwm": 255, "off": false, "auto": false},
+    "3": {"pwm": 0, "off": true, "auto": false}
+  }
+}
+JSON
+chmod 644 "$USER_DESIRED"
+log "wrote $USER_DESIRED (fan1 max, fan3 off)"
+
+# Also mirror to system file when writable (enforcer fallback).
+if [[ -w "$SYS_DESIRED" ]] || sudo -n true 2>/dev/null; then
+  sudo -n mkdir -p "$(dirname "$SYS_DESIRED")" 2>/dev/null || true
+  sudo -n cp "$USER_DESIRED" "$SYS_DESIRED" 2>/dev/null || true
+fi
+
+# Apply one pass as root (on-fans first, then off). Never hang the tray.
+if [[ -f "$REPO/scripts/fan_enforcer.py" ]]; then
+  timeout 8 sudo -n env FAN_DESIRED_STATE="$USER_DESIRED" FAN_USER_DESIRED="$USER_DESIRED" \
+    python3 "$REPO/scripts/fan_enforcer.py" --once \
+    || log "enforcer --once failed (will rely on service)"
+fi
+
+# Ensure the long-lived holder is running (sole holder).
+if ! systemctl is-active --quiet "$ENFORCER_UNIT" 2>/dev/null; then
+  timeout 10 sudo -n systemctl start "$ENFORCER_UNIT" 2>/dev/null \
+    || log "could not start $ENFORCER_UNIT (need passwordless sudo)"
+else
+  # Nudge a re-read of desired.json (timeout: never hang the tray)
+  timeout 8 sudo -n systemctl try-restart "$ENFORCER_UNIT" 2>/dev/null || true
+fi
+
+# Kill any competing fan_daemon so it cannot fight the enforcer.
+if [[ -f /tmp/fan_daemon.pid ]]; then
+  dpid="$(cat /tmp/fan_daemon.pid 2>/dev/null || true)"
+  if [[ -n "${dpid:-}" ]] && kill -0 "$dpid" 2>/dev/null; then
+    sudo -n kill -TERM "$dpid" 2>/dev/null || true
+    log "stopped competing fan_daemon pid=$dpid"
+  fi
+fi
+
+log "GPU fan OFF hold requested"
+systemctl is-active "$ENFORCER_UNIT" 2>/dev/null || true

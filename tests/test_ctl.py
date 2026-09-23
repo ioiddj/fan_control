@@ -169,9 +169,13 @@ def test_triage_detects_cpu_off(capsys):
     assert "safety" in fail_ids or any("fan1" in i for i in fail_ids)
 
 
-def test_triage_detects_mixed_shared_pwm(capsys):
+def test_triage_detects_cpu_zero_mixed(capsys):
+    """CPU fan truly stopped (rpm=0) while another spins is unhealthy."""
     bad = _healthy_state()
-    bad.fans[1].pwm = 0  # fan3 off while fan1 at 255
+    bad.fans[0].pwm = 0
+    bad.fans[0].rpm = 0  # dead CPU fan
+    bad.fans[1].pwm = 255
+    bad.fans[1].rpm = 4800
     with patch.object(hardware, "discover", return_value=bad), \
          patch.object(hardware, "get_fan_level", return_value=2), \
          patch.object(ctl, "_enforcer_info", return_value={
@@ -185,7 +189,65 @@ def test_triage_detects_mixed_shared_pwm(capsys):
     assert code == ctl.EX_UNHEALTHY
     data = json.loads(capsys.readouterr().out)
     fail_ids = {c["id"] for c in data["checks"] if c["status"] == "fail"}
-    assert "shared_pwm" in fail_ids
+    assert "shared_pwm" in fail_ids or "safety" in fail_ids or "fan1" in fail_ids
+
+
+def test_triage_shared_pwm_zero_read_with_rpm_is_ok(capsys):
+    """pwm1=0 + rpm1 high is shared-bus artifact, not CPU death."""
+    state = _healthy_state()
+    state.fans[0].pwm = 0  # shared register reads 0
+    state.fans[0].rpm = 7400  # still spinning
+    state.fans[1].pwm = 0
+    state.fans[1].rpm = 0
+    desired = {
+        "1": {"pwm": 255, "off": False, "auto": False},
+        "3": {"pwm": 0, "off": True, "auto": False},
+    }
+    with patch.object(hardware, "discover", return_value=state), \
+         patch.object(hardware, "get_fan_level", return_value=0), \
+         patch.object(ctl, "_enforcer_info", return_value={
+             "unit": "fan-enforcer.service",
+             "active": "active",
+             "desired_path": "/etc/fan-control/desired.json",
+             "desired_exists": True,
+             "desired": desired,
+         }):
+        code = ctl.main(["triage", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    fail_ids = {c["id"] for c in data["checks"] if c["status"] == "fail"}
+    assert "safety" not in fail_ids, data["checks"]
+    assert "shared_pwm" not in fail_ids, data["checks"]
+    _ = code
+
+
+def test_triage_accepts_desired_gpu_off(capsys):
+    """fan3=0 + fan1>0 is healthy when desired marks fan3 off."""
+    state = _healthy_state()
+    state.fans[1].pwm = 0  # GPU off
+    state.fans[0].pwm = 255
+
+    def _level(i: int) -> int:
+        return 0 if i == 3 else 2
+
+    desired = {
+        "1": {"pwm": 255, "off": False, "auto": False},
+        "3": {"pwm": 0, "off": True, "auto": False},
+    }
+    with patch.object(hardware, "discover", return_value=state), \
+         patch.object(hardware, "get_fan_level", side_effect=_level), \
+         patch.object(ctl, "_enforcer_info", return_value={
+             "unit": "fan-enforcer.service",
+             "active": "active",
+             "desired_path": "/etc/fan-control/desired.json",
+             "desired_exists": True,
+             "desired": desired,
+         }):
+        code = ctl.main(["triage", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    checks = {c["id"]: c for c in data["checks"]}
+    if "shared_pwm" in checks:
+        assert checks["shared_pwm"]["status"] != "fail", checks["shared_pwm"]
+    _ = code
 
 
 # ── low-level dry-run ──────────────────────────────────────────────────────
@@ -300,11 +362,11 @@ def test_parse_fans_bad():
         ctl._parse_fans_json('"nope"')
 
 
-# ── plan never proposes zero when CPU must stay on ─────────────────────────
+# ── plan: GPU off is a real zero after on-fans, not a shared hold ─────────
 
-def test_plan_shared_never_zero_for_mixed_off():
+def test_plan_shared_gpu_off_zero_after_on():
     plan = ctl._plan_shared({1: 255, 3: 0})
+    assert plan["fans"]["1"] == "pwm=255"
+    assert "pwm=0" in plan["fans"]["3"]
+    assert plan["mode"] == "cpu-max+gpu-off"
     assert plan["shared_pwm"] == 255
-    assert "0" not in str(plan["fans"].values()).replace("shared duty", "").split()
-    for v in plan["fans"].values():
-        assert "pwm=0" not in v

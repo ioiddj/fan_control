@@ -3,9 +3,11 @@
 # This handles the case where double-clicking a .desktop file
 # needs to spawn a terminal window.
 
-# Find a terminal emulator
+# Find a terminal emulator.
+# Prefer terminals that work non-interactively; gnome-terminal fails here
+# with "Failed to get screen from object path" (ISS-002).
 TERM=""
-for t in gnome-terminal konsole xfce4-terminal mate-terminal xterm alacritty kitty wezterm; do
+for t in xfce4-terminal konsole mate-terminal alacritty kitty wezterm xterm gnome-terminal; do
     if command -v "$t" &>/dev/null; then
         TERM="$t"
         break

@@ -70,6 +70,17 @@ class FanControlTray:
         menu.append(open_item)
         menu.append(Gtk.SeparatorMenuItem())
 
+        # Grinding GPU fan: one click = CPU max + GPU held off (enforcer keeps it off)
+        gpu_off = Gtk.MenuItem.new_with_label("GPU Fan OFF (hold)")
+        gpu_off.connect("activate", lambda *_: self._quick_action("gpu_off_hold"))
+        menu.append(gpu_off)
+
+        gpu_on = Gtk.MenuItem.new_with_label("GPU Fan ON (max)")
+        gpu_on.connect("activate", lambda *_: self._quick_action("gpu_on"))
+        menu.append(gpu_on)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
         # Quick actions
         all_max = Gtk.MenuItem.new_with_label("All Max")
         all_max.connect("activate", lambda *_: self._quick_action("all_max"))
@@ -97,24 +108,118 @@ class FanControlTray:
 
     def _quick_action(self, action: str) -> None:
         """Execute a fan action directly (no GUI needed)."""
-        from fan_control import hardware
+        import threading
 
         def _work() -> None:
+            try:
+                if action == "gpu_off_hold":
+                    self._gpu_fan_hold_off()
+                elif action == "gpu_on":
+                    self._gpu_fan_on()
+                else:
+                    from fan_control import hardware
+
+                    hw = hardware.discover()
+                    if not hw.hwmon_path:
+                        return
+                    if action == "all_max":
+                        for f in hw.fans:
+                            hardware.set_fan_max(hw.hwmon_path, f.index)
+                    elif action == "all_off":
+                        for f in hw.fans:
+                            hardware.set_fan_off(hw.hwmon_path, f.index)
+                    elif action == "all_auto":
+                        for f in hw.fans:
+                            hardware.set_auto(hw.hwmon_path, f.index)
+            except Exception as exc:  # noqa: BLE001 — tray must not die
+                print(f"fan-control-tray: {action} failed: {exc}", file=sys.stderr)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    @staticmethod
+    def _write_user_desired(gpu_off: bool) -> None:
+        """Persist intent under ~/.config so the root enforcer can load it."""
+        import json
+        from pathlib import Path
+
+        cfg = Path.home() / ".config" / "fan_control"
+        cfg.mkdir(parents=True, exist_ok=True)
+        state = {
+            "fans": {
+                "1": {"pwm": 255, "off": False, "auto": False},
+                "3": (
+                    {"pwm": 0, "off": True, "auto": False}
+                    if gpu_off
+                    else {"pwm": 255, "off": False, "auto": False}
+                ),
+            }
+        }
+        path = cfg / "desired.json"
+        path.write_text(json.dumps(state, indent=2) + "\n")
+        try:
+            path.chmod(0o644)
+        except OSError:
+            pass
+
+    def _gpu_fan_hold_off(self) -> None:
+        """CPU max + GPU off, held by fan-enforcer (runs a helper with sudo)."""
+        import shutil
+        import subprocess
+
+        from fan_control import hardware
+
+        self._write_user_desired(gpu_off=True)
+        # Immediate hardware apply (on first, then off) — needs root for sysfs.
+        helper = shutil.which("fan-gpu-off")
+        if helper:
+            subprocess.run([helper], check=False, timeout=15)
+        else:
+            # Fallback: profile apply via fanctl if present
+            fanctl = shutil.which("fanctl")
+            if fanctl:
+                subprocess.run(
+                    [fanctl, "apply", "--profile", "Broken GPU Fan", "--execute"],
+                    check=False,
+                    timeout=15,
+                )
+        # Ensure enforcer is up so the off sticks against EC reverts.
+        subprocess.run(
+            ["systemctl", "--no-pager", "is-active", "fan-enforcer.service"],
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+        active = subprocess.run(
+            ["systemctl", "is-active", "fan-enforcer.service"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if active.returncode != 0:
+            subprocess.run(
+                ["systemctl", "start", "fan-enforcer.service"],
+                check=False,
+                timeout=15,
+            )
+        _ = hardware  # keep import for symmetry / future status toast
+
+    def _gpu_fan_on(self) -> None:
+        """Release GPU-off hold: both fans max, desired updated."""
+        import shutil
+        import subprocess
+
+        from fan_control import hardware
+
+        self._write_user_desired(gpu_off=False)
+        helper = shutil.which("fan-gpu-on")
+        if helper:
+            subprocess.run([helper], check=False, timeout=15)
+        else:
             hw = hardware.discover()
-            if not hw.hwmon_path:
-                return
-            if action == "all_max":
+            if hw.hwmon_path:
                 for f in hw.fans:
                     hardware.set_fan_max(hw.hwmon_path, f.index)
-            elif action == "all_off":
-                for f in hw.fans:
-                    hardware.set_fan_off(hw.hwmon_path, f.index)
-            elif action == "all_auto":
-                for f in hw.fans:
-                    hardware.set_auto(hw.hwmon_path, f.index)
-
-        import threading
-        threading.Thread(target=_work, daemon=True).start()
 
     def _on_activate_icon(self, _icon: Any, button: int, _time: int) -> None:
         Gdk = self._Gdk
@@ -130,7 +235,8 @@ class FanControlTray:
         self.menu = self._build_menu()
         icon = XApp.StatusIcon()
         icon.set_name("fan-control")
-        icon.set_icon_name("fan-control")
+        # Use a themed icon that exists on Mint/Cinnamon (Papirus has fan icons).
+        icon.set_icon_name("indicator-sensors-fan")
         icon.set_tooltip_text(f"Fan Control {FC_VERSION}")
         icon.set_secondary_menu(self.menu)
         icon.connect("activate", self._on_activate_icon)

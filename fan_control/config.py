@@ -72,7 +72,7 @@ BUILTIN_PRESETS: list[Profile] = [
     ),
     Profile(
         name="Left Max / Right Off",
-        description="Left max, right off intent (shared PWM holds both at left duty)",
+        description="CPU max + GPU fan held off (grinding fan at EC floor)",
         fans={1: 255, 3: 0},
         builtin=True,
     ),
@@ -102,7 +102,7 @@ BUILTIN_PRESETS: list[Profile] = [
     ),
     Profile(
         name="Broken GPU Fan",
-        description="CPU max, GPU off intent — grinding GPU fan (shared PWM holds both at 255)",
+        description="CPU max, GPU off — grinding fan held at EC floor (~500 rpm)",
         fans={1: 255, 3: 0},
         builtin=True,
     ),
@@ -229,7 +229,7 @@ def check_profile_safety(fans: dict[int, int]) -> tuple[dict[int, int], list[str
         adjusted[1] = 255
         notes.append("CPU fan forced to max to compensate for GPU fan off")
     if gpu == 0 and cpu in (-1, 255):
-        notes.append("shared PWM: GPU-off intent holds CPU duty (independent stop unavailable)")
+        notes.append("GPU fan held off after CPU max (EC floor ~500 rpm)")
     return adjusted, notes, None
 
 

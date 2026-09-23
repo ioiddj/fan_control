@@ -25,6 +25,7 @@ dev = [
 fan-control = "fan_control.app:main"
 fan-cli = "fan_control.cli:main"
 fan-ctl = "fan_control.ctl:main"
+fan-sample = "fan_control.sample:main"
 fan-control-gui = "fan_control.gui.app:main"
 fan-control-tray = "fan_control.gui.tray:main"
 fan-control-slider = "fan_control.gui.slider_tray:main"

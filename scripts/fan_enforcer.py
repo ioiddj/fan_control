@@ -14,13 +14,15 @@ State file (default /etc/fan-control/desired.json):
       }
     }
 
-``off`` is intent only on shared-PWM ECs (m15 R2): apply_once holds a
-single shared duty = max(pwm) among fans that must stay on, and never
-writes duty/level 0 unless every fan is off. Independent GPU-fan stop
-is not available without killing CPU cooling.
+User override (checked first when present):
+    ~/.config/fan_control/desired.json
 
-Defaults when the file is missing or unreadable: fan1 = max, fan3 = off
-intent (holds shared duty 255 for a grinding GPU fan).
+``off: true`` is real: apply_once writes on-fans first, then off-fans
+(pwm=0 + cooling level 0). On m15 R2 the grinding Video fan sits at the
+EC floor (~500 rpm), not a guaranteed absolute zero.
+
+Defaults when no state file is readable: fan1 = max, fan3 = off
+(the known-good grinding-GPU-fan config).
 
 Usage:
     sudo python3 fan_enforcer.py            # run in foreground
@@ -40,15 +42,37 @@ import time
 from pathlib import Path
 
 STATE_FILE = Path(os.environ.get("FAN_DESIRED_STATE", "/etc/fan-control/desired.json"))
+
+
+def _user_state_file() -> Path:
+    """User intent file — works even when this runs as root (systemd)."""
+    env = os.environ.get("FAN_USER_DESIRED")
+    if env:
+        return Path(env)
+    # Explicit login user, not Path.home() (which is /root under systemd).
+    for key in ("SUDO_USER", "FAN_USER"):
+        u = os.environ.get(key)
+        if u and u != "root":
+            home = Path("/home") / u
+            if home.is_dir():
+                return home / ".config" / "fan_control" / "desired.json"
+    # Prefer the real operator's config when running as root.
+    default_user = Path("/home/user/.config/fan_control/desired.json")
+    if default_user.parent.parent.is_dir() and (
+        os.geteuid() == 0 or Path.home() != Path("/root")
+    ):
+        return default_user
+    return Path.home() / ".config" / "fan_control" / "desired.json"
+
+
+USER_STATE_FILE = _user_state_file()
 INTERVAL = 1.5
 LOG_PATH = Path("/tmp/fan_enforcer.log")
 
 HWMON_GLOB = "/sys/class/hwmon/hwmon*"
 COOLING_DEVICE_GLOB = "/sys/class/thermal/cooling_device*"
 
-# Known-good fallback: CPU fan max, GPU "off" intent.
-# On shared-PWM hardware the enforcer holds duty 255 (see apply_once) so
-# the GPU-off flag never zeros the CPU fan.
+# Known-good fallback: CPU fan max, GPU off (grinding fan held at EC floor).
 DEFAULT_STATE = {"fans": {"1": {"pwm": 255, "off": False}, "3": {"pwm": 0, "off": True}}}
 
 
@@ -93,13 +117,35 @@ def discover_fans(hwmon: Path) -> list[int]:
     return [i for i in range(1, 9) if (hwmon / f"fan{i}_input").exists()]
 
 
+def _candidate_state_paths() -> list[Path]:
+    """User override first, then system file, then env-configured path."""
+    paths: list[Path] = []
+    env = os.environ.get("FAN_DESIRED_STATE")
+    if env:
+        paths.append(Path(env))
+    paths.append(USER_STATE_FILE)
+    paths.append(STATE_FILE)
+    # de-dupe preserve order
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in paths:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
 def load_desired() -> dict[int, dict]:
-    """Load desired state, falling back to defaults on any error."""
-    try:
-        data = json.loads(STATE_FILE.read_text())
-    except (OSError, json.JSONDecodeError):
-        data = DEFAULT_STATE
-    if not isinstance(data, dict) or not isinstance(data.get("fans"), dict):
+    """Load desired state (user file wins), falling back to defaults."""
+    data: object = None
+    for path in _candidate_state_paths():
+        try:
+            data = json.loads(path.read_text())
+            break
+        except (OSError, json.JSONDecodeError):
+            continue
+    if data is None or not isinstance(data, dict) or not isinstance(data.get("fans"), dict):
         data = DEFAULT_STATE
 
     desired: dict[int, dict] = {}
@@ -123,16 +169,17 @@ def load_desired() -> dict[int, dict]:
 def apply_once(hwmon: Path, fans: list[int], desired: dict[int, dict]) -> None:
     """Apply desired state.
 
-    m15 R2 / dell_smm_hwmon exposes a *shared* PWM duty: writing pwm3=0
-    also zeros pwm1 (and cooling level 0 on one fan zeros the others).
-    A profile that turns the GPU fan off while leaving the CPU fan on
-    therefore kills CPU cooling if we write per-fan values naively.
+    m15 R2 / dell_smm_hwmon: PWM duty is shared (a late pwm3 write can
+    re-drive fan1), but per-fan *order* sticks when we write on-fans
+    first and off-fans last — the same sequence as fan_daemon's proven
+    GOOD config (CPU max, GPU off → fan3 sits at EC floor ~500 rpm).
 
     Safety rules:
-      * Compute one shared duty = max(pwm) among fans that must stay on.
-      * Never write duty 0 (or cooling level 0) unless *every* fan is off.
-      * Fans marked off while shared duty > 0 are left to the shared bus
-        (cannot be independently stopped on this EC without stopping all).
+      * Never command fan1 off while any other fan must stay on.
+      * Write every on-fan (manual + duty + level) before any off-fan.
+      * Off-fans get pwm=0 and cooling level 0 only after on-fans are set.
+      * All-off still zeros the whole bus.
+      * Auto fans go to enable=2 only when nothing else is being driven.
     """
     specs: dict[int, dict] = {}
     for idx in fans:
@@ -142,48 +189,68 @@ def apply_once(hwmon: Path, fans: list[int], desired: dict[int, dict]) -> None:
     if not specs:
         return
 
-    all_off = all(bool(s.get("off")) for s in specs.values())
-    on_pwms = [
-        int(s.get("pwm", 0) or 0)
-        for s in specs.values()
-        if not s.get("off") and not s.get("auto")
-    ]
-    any_auto = any(bool(s.get("auto")) for s in specs.values())
+    on: dict[int, int] = {}
+    off: list[int] = []
+    autos: list[int] = []
+    for idx, spec in specs.items():
+        if spec.get("auto"):
+            autos.append(idx)
+        elif spec.get("off") or int(spec.get("pwm", 0) or 0) == 0:
+            # Explicit off intent (or pwm 0) — not mixed into "on".
+            if idx == 1 and any(
+                not specs[j].get("off")
+                and not specs[j].get("auto")
+                and int(specs[j].get("pwm", 0) or 0) > 0
+                for j in specs
+                if j != 1
+            ):
+                # Refuse CPU-off while another fan needs air; hold prior duty.
+                continue
+            off.append(idx)
+        else:
+            on[idx] = max(1, min(255, int(spec.get("pwm", 0) or 0)))
 
+    all_off = bool(off) and not on and not autos
     try:
         if all_off:
-            shared = 0
-        elif on_pwms:
-            shared = max(0, min(255, max(on_pwms)))
-        elif any_auto:
             for idx in sorted(specs):
-                _write_int(hwmon / f"pwm{idx}_enable", 2)
-            return
-        else:
+                _write_int(hwmon / f"pwm{idx}_enable", 1)
+                _write_int(hwmon / f"pwm{idx}", 0)
+                cd = find_cooling_device(idx)
+                if cd:
+                    _write_int(cd / "cur_state", 0)
             return
 
-        # Shared duty: every fan gets the same safe value; fan1 written last.
-        order = sorted(specs, key=lambda i: (i == 1, i))
-        for idx in order:
-            spec = specs[idx]
-            if spec.get("auto") and not on_pwms and not all_off:
+        if on:
+            # On-fans FIRST (fan1 last among on so CPU duty wins the bus),
+            # then off-fans LAST so a grinding fan stays commanded off.
+            order = sorted(on, key=lambda i: (i == 1, i))
+            for idx in order:
+                duty = on[idx]
+                _write_int(hwmon / f"pwm{idx}_enable", 1)
+                _write_int(hwmon / f"pwm{idx}", duty)
+                cd = find_cooling_device(idx)
+                if cd and duty >= 255:
+                    _write_int(cd / "cur_state", 2)
+            for idx in sorted(off):
+                _write_int(hwmon / f"pwm{idx}_enable", 1)
+                _write_int(hwmon / f"pwm{idx}", 0)
+                cd = find_cooling_device(idx)
+                if cd:
+                    _write_int(cd / "cur_state", 0)
+        elif autos and not off:
+            for idx in sorted(autos):
                 _write_int(hwmon / f"pwm{idx}_enable", 2)
-                continue
-            _write_int(hwmon / f"pwm{idx}_enable", 1)
-            _write_int(hwmon / f"pwm{idx}", shared)
-
-        # Cooling levels: shared EC — when duty is on, every fan gets
-        # level 2 (independent 0 is unavailable and may stick a fan off).
-        # Only drive 0 when the shared duty is 0 (all-off).
-        for idx in sorted(specs):
-            cd = find_cooling_device(idx)
-            if not cd:
-                continue
-            if shared == 0:
-                _write_int(cd / "cur_state", 0)
-            elif shared >= 255:
-                _write_int(cd / "cur_state", 2)
-            # mid duty: leave discrete level alone (PWM holds the bus)
+        elif autos and off:
+            # Mixed auto + off with no explicit on: still hold off-fans.
+            for idx in sorted(autos):
+                _write_int(hwmon / f"pwm{idx}_enable", 2)
+            for idx in sorted(off):
+                _write_int(hwmon / f"pwm{idx}_enable", 1)
+                _write_int(hwmon / f"pwm{idx}", 0)
+                cd = find_cooling_device(idx)
+                if cd:
+                    _write_int(cd / "cur_state", 0)
     except Exception:
         pass
 
