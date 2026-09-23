@@ -67,3 +67,20 @@
 - **reverse:** `systemctl disable --now thermal-guard.service`; remove `/etc/systemd/system/thermal-guard.service`; remove applet from `enabled-applets` and `~/.local/share/cinnamon/applets/fan-control@local`; restore `tray.py` icon name; `thermal-guard --restore`.
 - **verify:** pytest **65 passed**; flake8/mypy/shellcheck 0; `thermal-guard` active and applied (observed level 4→1, max_perf 25→85, pkg 100→90°C); `grind-sample --once` JSON with rpm3=600; enforcer still active; applet files + enabled-applets entry present; tray process may need panel-side visibility check (ISS-004).
 - **side_effects:** CPU/GPU clocks capped when hot (performance drop intentional). Root service writes intel_pstate + nvidia-smi. Mic capture via arecord (user). Package can still hit 97–100 under multi-agent load before throttle catches up (2s interval).
+
+---
+
+## CHG-005 — Panel surface: template/units, health meters, GPU switch, elevation
+
+- **scope:** `project` · **status:** `applied` · **kind:** `desktop` · **date:** 2026-09-23
+- **subject:** `feat(fan_control): applet label template + °C/°F, health/meter popover, GPU switch, thermal-guard-once`
+- **how:**
+  - Spec pipeline G1–G5 in `docs/spec/{requirements,research,tech-spec,review}.md` (DECISION: build).
+  - `fan_control/label_format.py`: SSOT for units, whitelist `{token}` templates, trend deadband, R/Y/G health, speed-meter segments.
+  - `fan_control/panel_state.py`: merges thermal-guard JSON + hwmon RPM + `desired.json` → `PanelState` with pre-rendered `label`; ring-buffer trend history `/tmp/fan_control_trend.json`; CLI `--template/--unit/--json`.
+  - `scripts/thermal-guard-once`: fixed-argv `sudo -n` elevation (no pkexec password).
+  - Applet `assets/cinnamon/fan-control@local/applet.js`: XletSettings binds, Configure schema (`settings-schema.json`: unit/template/icon/CLI/GUI/grind/refresh), popover health+guard+clock+trend rows, inline 5-segment meters, `PopupSwitchMenuItem` GPU fan, menu uses `thermal-guard-once`.
+  - Installed copy under `~/.local/share/cinnamon/applets/fan-control@local/`.
+- **reverse:** delete new modules/schema/helper/tests/spec docs; restore prior `applet.js`; remove installed `settings-schema.json` + applet UUID from `enabled-applets`.
+- **verify:** `.venv/bin/pytest tests/` **77 passed**; flake8+mypy on new modules 0; `shellcheck -x scripts/thermal-guard-once` 0; live `python3 -m fan_control.panel_state --json` returns label/health/trend/fans; `scripts/thermal-guard-once` exit 0 **without password prompt** (`apply_ok` true, level applied); applet still in `gsettings enabled-applets`.
+- **side_effects:** Applet spawns collector every `refresh_secs` (default 3s, read-only sensors). Thermal-guard-once can change clock caps for one evaluation (same as service). Configure dialog available after Cinnamon reloads applet JS (panel restart may be required — ISS-007). GPU switch writes desired.json via existing helpers. Full icon-theme browser deferred (OOS).

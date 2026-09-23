@@ -80,8 +80,6 @@ panel icon after Cinnamon reload / Add Applets.
 
 ---
 
----
-
 ## ISS-005 — Thermal guard level oscillates under bursty load
 
 - **status:** `open` · **severity:** `medium` · **date:** 2026-09-23
@@ -104,8 +102,41 @@ panel icon after Cinnamon reload / Add Applets.
 
 ---
 
+## ISS-007 — Applet Configure/settings not visually confirmed
+
+- **status:** `open` · **severity:** `low` · **date:** 2026-09-23
+- **tags:** cinnamon, applet, settings, desktop
+
+**What:** New `settings-schema.json` + rewritten `applet.js` installed and
+enabled (`panel1:right:31:fan-control@local`), but Configure dialog, icon
+file chooser, and meter/switch rendering have not been screenshot-confirmed
+in a live Cinnamon session this session. D-Bus `reloadApplets` not available
+on this shell build.
+
+**Potential fix:** Reload applet (remove/re-add or `cinnamon --replace`);
+right-click → Configure; verify °C/°F + template + GPU switch; note result
+on this issue.
+
+---
+
+## ISS-008 — Iconfilechooser may need installed hicolor name not path
+
+- **status:** `open` · **severity:** `low` · **date:** 2026-09-23
+- **tags:** cinnamon, icons, settings
+
+**What:** Schema uses `iconfilechooser` with default `sensors-fan-symbolic`.
+If the picker stores an absolute path to a non-theme SVG, `set_applet_icon_name`
+may fail; path form needs a file-based icon setter.
+
+**Potential fix:** Prefer theme names from curated list; if path, branch on
+`/` in setting and use file-based icon API; ship 2–3 minimal fan SVGs in
+hicolor status/.
+
+---
+
 ## Backlog / parked
 
 | id | note |
 |----|------|
 | — | fanviz remains a separate untracked sibling until promoted into this repo |
+| — | Full icon-theme browser deferred (G2/G5 OOS) — curated iconfilechooser only |

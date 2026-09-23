@@ -1,0 +1,52 @@
+{
+  "unit": {
+    "type": "radiogroup",
+    "default": "c",
+    "description": "Temperature unit",
+    "options": {
+      "Celsius": "c",
+      "Fahrenheit": "f"
+    }
+  },
+  "label_template": {
+    "type": "entry",
+    "default": "{cpu}°{unit} {rpm1}",
+    "description": "Panel label template",
+    "tooltip": "Tokens: {cpu} {gpu} {unit} {rpm1} {rpm3} {level} {trend} {health}"
+  },
+  "panel_icon": {
+    "type": "iconfilechooser",
+    "default": "sensors-fan-symbolic",
+    "default_icon": "sensors-fan-symbolic",
+    "description": "Panel icon"
+  },
+  "show_icon": {
+    "type": "switch",
+    "default": true,
+    "description": "Show panel icon"
+  },
+  "refresh_secs": {
+    "type": "spinbutton",
+    "default": 3,
+    "min": 1,
+    "max": 30,
+    "step": 1,
+    "units": "s",
+    "description": "Refresh interval"
+  },
+  "launch_cli": {
+    "type": "switch",
+    "default": true,
+    "description": "Show “Open fanctl” menu item"
+  },
+  "launch_gui": {
+    "type": "switch",
+    "default": true,
+    "description": "Show “Open GUI” menu item"
+  },
+  "show_grind": {
+    "type": "switch",
+    "default": true,
+    "description": "Show grind score when available"
+  }
+}
