@@ -266,6 +266,11 @@ class FanControlTray:
 
     def run(self, argv: list[str] | None = None) -> int:
         """Run the tray application main loop."""
+        # Hold before run: if activate is delayed/re-entrant we still stay up.
+        try:
+            self.app.hold()
+        except Exception:  # noqa: BLE001 — hold is best-effort
+            pass
         return int(self.app.run(argv if argv is not None else sys.argv))
 
 
