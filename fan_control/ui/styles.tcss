@@ -1,0 +1,319 @@
+/* Charmtone Pantera — FAN CTRL */
+
+$bg: #201F26;
+$bg-subtle: #2D2C36;
+$fg: #ECEBF0;
+$fg-muted: #858392;
+$fg-faint: #605F6B;
+$brand-a: #FF60FF;
+$brand-b: #6B50FF;
+$success: #12C78F;
+$warn: #F5EF34;
+$danger: #FF577D;
+$sep: #3A3943;
+
+Screen {
+    background: $bg;
+    color: $fg;
+    layout: vertical;
+    margin: 1;
+}
+
+Header {
+    display: none;
+}
+
+Footer {
+    display: none;
+}
+
+/* ── shell ─────────────────────────────────────────────────────────────── */
+
+#body {
+    height: 1fr;
+    width: 100%;
+}
+
+#main {
+    width: 1fr;
+    height: 100%;
+    padding: 0 1 0 0;
+}
+
+#sidebar {
+    width: 32;
+    min-width: 32;
+    max-width: 32;
+    height: 100%;
+    background: $bg-subtle;
+    padding: 0 1;
+    border-left: solid $sep;
+}
+
+#sidebar.compact-hidden {
+    display: none;
+}
+
+#compact-header {
+    height: 1;
+    color: $fg-muted;
+    display: none;
+}
+
+#compact-header.visible {
+    display: block;
+}
+
+#status-line {
+    height: 1;
+    color: $fg-muted;
+    background: $bg;
+    padding: 0 1;
+}
+
+#help-footer {
+    height: 1;
+    dock: bottom;
+    background: $bg;
+    color: $fg-muted;
+    padding: 0 1;
+}
+
+/* ── main sections ─────────────────────────────────────────────────────── */
+
+.section-header {
+    height: 1;
+    color: $fg-faint;
+    margin: 1 0 0 0;
+}
+
+#temps {
+    height: auto;
+    max-height: 10;
+}
+
+#sparkline-box {
+    height: 3;
+    color: $brand-b;
+}
+
+#fan-area {
+    height: auto;
+}
+
+#fan-bars {
+    width: 1fr;
+}
+
+#fan-detail {
+    width: 1fr;
+    height: auto;
+    padding: 0 0 0 1;
+}
+
+#clocks-panel {
+    height: auto;
+    width: 100%;
+}
+
+#fan-chart {
+    height: 8;
+}
+
+PlotextPlot {
+    height: 8;
+}
+
+TempRow {
+    width: 100%;
+    height: 1;
+}
+
+FanBar {
+    width: 14;
+    height: 14;
+}
+
+FanPanel {
+    width: 1fr;
+    height: 14;
+    layout: horizontal;
+}
+
+FanDetail {
+    width: 1fr;
+    height: auto;
+    min-height: 8;
+}
+
+CpuGpuPanel {
+    width: 100%;
+    height: auto;
+}
+
+/* ── sidebar internals ─────────────────────────────────────────────────── */
+
+#logo {
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+#sidebar-meta {
+    height: auto;
+    color: $fg-muted;
+    margin: 0 0 1 0;
+}
+
+#sidebar-status {
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+#sidebar-fans {
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+#sidebar-profiles {
+    height: auto;
+}
+
+.sidebar-section-title {
+    height: 1;
+    color: $fg-faint;
+    margin: 1 0 0 0;
+}
+
+#profile-select {
+    width: 100%;
+    margin: 0 0 1 0;
+}
+
+/* ── modals ────────────────────────────────────────────────────────────── */
+
+SaveProfileScreen,
+LoadProfileScreen,
+AdaptiveScreen {
+    align: center middle;
+    background: #201F26ee;
+}
+
+#save-box,
+#load-box,
+#adaptive-box {
+    background: $bg-subtle;
+    padding: 1 2;
+    border: round $brand-b;
+}
+
+#save-box {
+    width: 46;
+    height: auto;
+}
+
+#save-box Input {
+    background: $bg;
+    border: tall $sep;
+}
+
+#save-box Horizontal {
+    margin-top: 1;
+}
+
+#save-box Button {
+    margin-left: 1;
+}
+
+#load-box {
+    width: 56;
+    height: auto;
+}
+
+#load-box Button {
+    width: 100%;
+    text-align: left;
+    margin: 0;
+}
+
+#load-box #cancel-load {
+    margin-top: 1;
+}
+
+#adaptive-box {
+    width: 72;
+    height: auto;
+    max-height: 40;
+    margin: 2 4;
+}
+
+#adaptive-title {
+    color: $fg-faint;
+    margin-bottom: 1;
+}
+
+#adaptive-status {
+    background: $bg;
+    padding: 1;
+    margin: 1 0;
+    border: solid $sep;
+    height: auto;
+    min-height: 3;
+}
+
+.adaptive-row {
+    height: 1;
+    margin: 0;
+}
+
+.adaptive-row Label {
+    width: 28;
+    color: $fg-muted;
+}
+
+.adaptive-row Input {
+    width: 12;
+    background: $bg;
+    border: tall $sep;
+}
+
+.adaptive-section {
+    color: $fg-faint;
+    margin-top: 1;
+}
+
+#adaptive-buttons {
+    margin-top: 1;
+}
+
+#adaptive-buttons Button {
+    margin-right: 1;
+}
+
+Label {
+    background: transparent;
+}
+
+Button {
+    background: $bg;
+    color: $fg;
+    border: tall $sep;
+}
+
+Button.-primary {
+    background: $brand-b;
+    color: $fg;
+    border: tall $brand-b;
+}
+
+Select {
+    background: $bg;
+    border: tall $sep;
+}
+
+Select:focus > SelectCurrent {
+    border: tall $brand-b;
+}
+
+Input:focus {
+    border: tall $brand-b;
+}

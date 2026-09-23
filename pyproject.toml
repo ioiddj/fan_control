@@ -1,0 +1,46 @@
+[project]
+name = "fan-control"
+version = "0.1.0"
+description = "Dell/Alienware fan control — TUI + GTK3 GUI + slider tray"
+requires-python = ">=3.11"
+dependencies = [
+    "pyfiglet>=1.0.4",
+    "textual>=0.40",
+    "textual-plotext>=1.0",
+]
+
+[project.optional-dependencies]
+# GUI uses system PyGObject / XApp / Cairo (not pip). Empty extra documents intent:
+#   sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-xapp-1.0 python3-xapp python3-cairo
+# Editable GUI dev: python3 -m venv .venv --system-site-packages
+gui = []
+dev = [
+    "pytest>=7.4.0",
+    "flake8>=6.0.0",
+    "mypy>=1.5.0",
+    "black>=23.0.0",
+]
+
+[project.scripts]
+fan-control = "fan_control.app:main"
+fan-cli = "fan_control.cli:main"
+fan-ctl = "fan_control.ctl:main"
+fan-control-gui = "fan_control.gui.app:main"
+fan-control-tray = "fan_control.gui.tray:main"
+fan-control-slider = "fan_control.gui.slider_tray:main"
+
+[tool.uv]
+package = true
+
+[tool.setuptools]
+# fanviz/ is a sibling project with its own pyproject — exclude from discovery
+packages = [
+    "fan_control",
+    "fan_control.ui",
+    "fan_control.gui",
+    "fan_control.gui.pages",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"

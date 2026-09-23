@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fan Control
+GenericName=Fan Control
+Comment=Dell/Alienware laptop fan control TUI
+Exec=/home/user/fan_control/scripts/launch.sh
+Terminal=false
+Icon=utilities-terminal
+Categories=System;HardwareSettings;
+Keywords=fan;cooling;temperature;dell;alienware;
+StartupNotify=false
