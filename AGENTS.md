@@ -44,6 +44,9 @@ fanctl enforcer status|once|restart
 fossil commit -m "subject" -- path/to/file ...
 ```
 
+**Fossil footgun:** open with `fossil open --force`, **never** `--empty`
+(unlinked checkout → commit fails with “open branch named trunk already exists”).
+
 ## Ignore (`.fossil-settings/ignore-glob`)
 
 `.venv/` `build/` `dist/` `*.egg-info/` `fanviz/` caches `*.fossil`
