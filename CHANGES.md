@@ -19,7 +19,7 @@
 
 - **scope:** `project` · **status:** `applied` · **kind:** `config` · **date:** 2026-09-23
 - **subject:** `chore(fan_control): fossil init; ignore venv/build/fanviz/secrets`
-- **how:** `fossil init --project-name fan-control fan_control.fossil`; `fossil open --empty --force`; `.fossil-settings/ignore-glob` (+ `.no-warn`); `fossil addremove`; path-limited initial content commit.
+- **how:** `fossil init --project-name fan-control fan_control.fossil`; `fossil open --force` (**not** `--empty` — checkout must link the initial check-in); `.fossil-settings/ignore-glob` (+ `.no-warn`); `fossil addremove`; path-limited initial content commit.
 - **reverse:** `fossil close` (keep repo); or move/remove `fan_control.fossil` + `.fslckout` (checkout disconnects; files remain on disk).
 - **verify:** `fossil status` clean after commit; `fossil extras` empty of venv/build/fanviz; `.venv/bin/pytest tests/` 55 passed; `fanctl triage` exit 0.
-- **side_effects:** Admin password printed once at `fossil init` (operator-only; rotate via `fossil user password user` if needed). Sibling `fanviz/` intentionally untracked.
+- **side_effects:** Admin password printed once at `fossil init` (operator-only; rotate via `fossil user password user` if needed). Sibling `fanviz/` intentionally untracked. Do **not** `fossil open --empty` here (commit fails with trunk-branch error).
