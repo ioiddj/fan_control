@@ -104,17 +104,6 @@ panel icon after Cinnamon reload / Add Applets.
 
 ---
 
-## ISS-004 addendum — Cinnamon applet installed (panel visibility unconfirmed)
-
-- **status:** `open` · **severity:** `medium` · **date:** 2026-09-23
-- **tags:** tray, cinnamon, desktop
-
-**What:** XApp.StatusIcon lacks `set_icon` (only `set_icon_name`); fixed to themed `fan-control` SVG in hicolor. Panel applet `fan-control@local` added to `enabled-applets`. Operator should confirm **either** panel label (`CPU …°C …`) **or** tray icon after Cinnamon reload/applet add via Add Applets.
-
-**Potential fix:** If still invisible: Add Applets → Fan Control; or `cinnamon --replace` once; or Gtk.StatusIcon fallback.
-
----
-
 ## Backlog / parked
 
 | id | note |
