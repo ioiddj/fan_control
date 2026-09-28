@@ -60,8 +60,6 @@ changed nothing at all.
 
 ## 3. The tray icon
 
-![Fans tab](img/fans-tab.png)
-
 Click the tray icon to open the control window. Right-click for the quick menu,
 which is enough for day-to-day use without opening anything:
 
@@ -100,12 +98,24 @@ Four tabs.
 **Fans** — one card per fan: current speed, the state it is in, the measured
 speed range to expect for that state, and buttons for each state that fan can
 actually be commanded to. The active state is highlighted, so you can see what
-you already chose.
+you already chose:
+
+![Fans tab, with the active states highlighted](img/fans-active.png)
+
+Here the CPU fan is at **Full** (7200 rpm) and the GPU fan is **Off** (700 rpm,
+its EC floor).
 
 **Thermal** — the state of the thermal guard: current throttle level, package
 and GPU temperature, the clock limits it has applied, and a button to restore
 full clocks immediately. The guard is a separate service and keeps working when
 this window is closed.
+
+![Thermal tab, guard at level 1 with turbo disabled](img/thermal-tab.png)
+
+This capture shows the guard actively throttling — level 1, turbo off, CPU
+capped at 85% — because the package had reached 94 °C under load. That is the
+guard doing its job, and it is why the readout is here rather than hidden in a
+log.
 
 **Sensors** — every temperature sensor the kernel exposes, sorted by name. This
 includes CPU cores and package, the Dell SMM board sensors, GPU, memory, Wi-Fi,
