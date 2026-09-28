@@ -230,8 +230,14 @@ def apply_once(hwmon: Path, fans: list[int], desired: dict[int, dict]) -> None:
                 _write_int(hwmon / f"pwm{idx}_enable", 1)
                 _write_int(hwmon / f"pwm{idx}", duty)
                 cd = find_cooling_device(idx)
-                if cd and duty >= 255:
-                    _write_int(cd / "cur_state", 2)
+                # The raw PWM write is inert on this EC: the discrete cooling
+                # level is what actually moves the fan, and cur_state is
+                # sticky, so a duty below 255 used to be silently ignored
+                # (measured 2026-09-27: 7300 rpm at pwm 255, 128 and 1 alike —
+                # see ISS-009). Drive the level explicitly for every non-auto
+                # state, or "low" is a control that does nothing.
+                if cd:
+                    _write_int(cd / "cur_state", 2 if duty >= 255 else 1)
             for idx in sorted(off):
                 _write_int(hwmon / f"pwm{idx}_enable", 1)
                 _write_int(hwmon / f"pwm{idx}", 0)

@@ -134,9 +134,9 @@ hicolor status/.
 
 ---
 
-## ISS-009 — Intermediate PWM duty is inert: fan1 runs at 7300 rpm for any duty 1-255
+## ISS-009 — Intermediate PWM duty is inert unless the cooling level is driven too
 
-- **status:** `open` · **severity:** `high` · **date:** 2026-09-27
+- **status:** `applied` · **severity:** `high` · **date:** 2026-09-27
 - **tags:** ec, pwm, hardware-truth, ui-honesty
 
 **What:** A duty sweep driven through intent (so the enforcer held each value
@@ -162,6 +162,31 @@ writes `pwm1 = 128`, but the EC keeps driving the level it was last given, so
 the raw PWM write is ignored. This is the same EC behaviour
 `HARDWARE_NOTES.md` records as "discrete levels are more reliable than raw
 PWM" — now measured rather than assumed.
+
+
+**Applied fix:** `scripts/fan_enforcer.py:apply_once` now writes the discrete
+cooling level for *every* non-auto state (`2` at duty >= 255, else `1`)
+instead of only at duty >= 255, because `cur_state` is sticky and a raw PWM
+write alone is discarded. `fan_control/states.py` is the new SSOT for the four
+states the hardware actually has, with the measured rpm band and settle time
+for each, and both the enforcer and any UI bind from it.
+
+**Second, larger defect found while verifying the above:** the daemon resolved
+its state file as `$FAN_DESIRED_STATE` -> `~/.config/fan_control/desired.json`
+-> `/etc/fan-control/desired.json`, so the **legacy home copy won** and every
+write the new persistence spine made to `/etc` was silently ignored. Symptom:
+`LOW` did nothing and the cooling level read 0 at all times, because the daemon
+was still holding a hand-edited `255/0` from the home file. Fixed by pinning
+`Environment=FAN_DESIRED_STATE=/etc/fan-control/desired.json` in the unit, so
+the daemon and the control surface cannot read different files. This is the
+drift risk `CHG-68` recorded as deliberately unfixed; it is now fixed.
+
+**Verified at runtime, both directions:** with intent `{1:128, 3:auto}` the CPU
+fan steps 7300 -> 4300 rpm and holds (cooling level reads 1) with package temp
+flat at 73-77 C; restoring `{1:255, 3:0}` returns it to 7300 rpm. Note the
+`LOW` band is only reachable while the GPU fan is **not** held off, because the
+compensation rule forces CPU to full whenever GPU is off - a real product
+conflict the UI must surface rather than silently resolve.
 
 **Potential fix:** Treat the hardware's real state set as the contract:
 `FULL`, `OFF` (EC floor ~500-700 rpm), `AUTO`. Expose only those in any UI, and
