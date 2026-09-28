@@ -1,0 +1,18 @@
+[Unit]
+Description=Fan Control enforcement (holds fans at desired speed against EC)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/sbin/modprobe dell_smm_hwmon force=1
+# Pin the single source of truth. Without this the daemon prefers the legacy
+# ~/.config copy, which silently overrides anything a control surface writes.
+# It also keeps the daemon from depending on a path inside the ecryptfs home,
+# which is unreadable until login.
+Environment=FAN_DESIRED_STATE=/etc/fan-control/desired.json
+ExecStart=/usr/bin/python3 /usr/local/lib/fan-control/fan_enforcer.py
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

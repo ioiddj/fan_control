@@ -1,0 +1,19 @@
+# Fan control permission scope.
+#
+# Hands the dell_smm pwm and cooling-device attributes to the controlling user
+# so the tray can change fan state without a password prompt, and to nobody
+# else. The EC owns the hardware; this only decides who may ask it.
+#
+# Scope is deliberately narrow. A previous pair of rules here opened pwm on
+# EVERY hwmon device with `chmod a+w` and relied on a later, narrower rule to
+# walk it back. That works today only because dell_smm is the sole driver on
+# this machine exposing pwm; any other driver that appeared would have been
+# left world-writable. One scoped rule is the whole fix.
+#
+# pwm interface: pwm1/pwm3, pwm*_enable (dell_smm_hwmon)
+ACTION=="add", SUBSYSTEM=="hwmon", ATTR{name}=="dell_smm", \
+  RUN+="/bin/sh -c 'chown user:user /sys%p/pwm* 2>/dev/null; chmod 0600 /sys%p/pwm* 2>/dev/null; true'"
+
+# discrete EC levels via thermal cooling devices (dell-smm-fan1/3)
+ACTION=="add", SUBSYSTEM=="thermal", ATTR{type}=="dell-smm-fan*", \
+  RUN+="/bin/sh -c 'chown user:user /sys%p/cur_state 2>/dev/null; chmod 0600 /sys%p/cur_state 2>/dev/null; true'"

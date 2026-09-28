@@ -1,60 +1,314 @@
 #!/usr/bin/env bash
-# Install fan-control system-wide:
-#   1. Copy binary to /usr/local/bin
-#   2. Copy launcher wrapper
-#   3. Install .desktop file for app launcher
-set -euo pipefail
+# Install fan-control as a system service + session tray.
+#
+# The one thing this script exists to guarantee: the parts that must work at
+# boot live OUTSIDE the ecryptfs-encrypted home. /home/user is unreadable until
+# the user logs in, so anything a boot-time unit points at has to be installed
+# under /usr/local or /etc. A unit pointing into the home directory fails on
+# every boot with "[Errno 2] No such file or directory" and fans sit unheld.
+#
+# It also writes a manifest, and --health compares the installed enforcer
+# against the working copy, because a stale copy under /usr/local is the
+# failure mode that wastes the most time: the fix lands in the repo and nothing
+# changes.
+#
+# Usage:
+#   scripts/install.sh              # install (idempotent)
+#   scripts/install.sh --dry-run    # show every action, change nothing
+#   scripts/install.sh --health     # verify the installed system, no changes
+#   scripts/uninstall.sh            # reverse everything this installs
+set -Eeuo pipefail
 
-cd "$(dirname "$0")/.."
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-echo "╔══════════════════════════════════════╗"
-echo "║      Installing fan-control          ║"
-echo "╚══════════════════════════════════════╝"
+LIB_DIR="/usr/local/lib/fan-control"
+ENFORCER_DST="$LIB_DIR/fan_enforcer.py"
+UNIT="/etc/systemd/system/fan-enforcer.service"
+UNIT_SRC="$REPO/scripts/fan-enforcer.service"
+STATE_DIR="/etc/fan-control"
+STATE_FILE="$STATE_DIR/desired.json"
+UDEV_RULE="/etc/udev/rules.d/60-fan-control.rules"
+UDEV_LEGACY="/etc/udev/rules.d/95-fan-control.rules"
+SUDOERS="/etc/sudoers.d/fan-control-modprobe"
+MANIFEST="/var/lib/fan-control/install-manifest"
+CONTROLLING_USER="${SUDO_USER:-${USER:-user}}"
+# Resolve the controlling user's home explicitly. Under sudo, $HOME is /root,
+# so deriving the autostart path from it would install the session entry for
+# root and the tray would silently never start for the person using the machine.
+TARGET_HOME="$(getent passwd "$CONTROLLING_USER" | cut -d: -f6)"
+[ -n "$TARGET_HOME" ] || TARGET_HOME="$HOME"
+AUTOSTART="$TARGET_HOME/.config/autostart/fan-control.desktop"
 
-# Check binary exists (PyInstaller single-file or Nuitka standalone)
-BIN_SRC=""
-if [ -f dist/fan-control ]; then
-    BIN_SRC="dist/fan-control"
-elif [ -f dist/run_build.dist/fan-control ]; then
-    BIN_SRC="dist/run_build.dist/fan-control"
-else
-    echo "ERROR: no built binary found. Build first with:"
-    echo "  ./scripts/build-pyinstaller.sh   (preferred)"
-    echo "  ./scripts/build-nuitka.sh        (alternative)"
-    exit 1
-fi
-echo "Using binary: $BIN_SRC"
+DRY_RUN=0
+ACTION="install"
 
-# Install binary (user-local by default; /usr/local/bin if PREFIX set)
-PREFIX="${PREFIX:-$HOME/.local/bin}"
-mkdir -p "$PREFIX"
+log()  { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+warn() { printf '%s  WARNING: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
+die()  { printf '%s  ERROR: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; exit 1; }
 
-# Install binary
-echo "Installing binary to $PREFIX/fan-control..."
-cp "$BIN_SRC" "$PREFIX/fan-control"
-chmod +x "$PREFIX/fan-control"
+run() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN  $*"
+  else
+    log "RUN      $*"
+    "$@"
+  fi
+}
 
-# Install launcher script
-echo "Installing launcher to $PREFIX/fan-control-launch..."
-cp scripts/launch.sh "$PREFIX/fan-control-launch"
-chmod +x "$PREFIX/fan-control-launch"
+need_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      die "--dry-run still needs root for the plan to be accurate; re-run with sudo"
+    fi
+    log "not root; re-executing under sudo (set CONTROLLING_USER if wrong)"
+    exec sudo --preserve-env=CONTROLLING_USER "$0" "$@"
+  fi
+}
 
-# Update .desktop file with correct paths
-echo "Installing desktop entry..."
-mkdir -p ~/.local/share/applications
-sed "s|/home/user/fan_control/scripts/launch.sh|$PREFIX/fan-control-launch|g" \
-    fan-control.desktop > ~/.local/share/applications/fan-control.desktop
+backup() {
+  # Every file we overwrite gets a timestamped copy, so a bad install is
+  # reversible without needing the original checkout.
+  local path="$1"
+  [ -e "$path" ] || return 0
+  local bak
+  bak="${path}.bak.$(date '+%Y%m%d%H%M%S')"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN  would back up $path -> $bak"
+  else
+    cp -a "$path" "$bak"
+    log "backup   $path -> $bak"
+  fi
+}
 
-# Update database
-if command -v update-desktop-database &>/dev/null; then
-    update-desktop-database ~/.local/share/applications/ 2>/dev/null || true
-fi
+# ── health ───────────────────────────────────────────────────────────────────
 
-echo ""
-echo "╔══════════════════════════════════════╗"
-echo "║  Installed successfully!             ║"
-echo "╚══════════════════════════════════════╝"
-echo ""
-echo "Run from anywhere:  fan-control"
-echo "Or find 'Fan Control' in your app launcher."
-echo "To uninstall:  rm $PREFIX/fan-control $PREFIX/fan-control-launch ~/.local/share/applications/fan-control.desktop"
+health() {
+  local fail=0 warn_count=0
+  ok()   { printf '  [ OK ]   %s\n' "$1"; }
+  bad()  { printf '  [FAIL]   %s\n' "$1"; fail=1; }
+  soft() { printf '  [WARN]   %s\n' "$1"; warn_count=$((warn_count + 1)); }
+
+  echo "fan-control health"
+  echo
+
+  [ -f "$ENFORCER_DST" ] && ok "enforcer installed at $ENFORCER_DST" \
+                         || bad "enforcer missing at $ENFORCER_DST (not installed)"
+  [ -d "$STATE_DIR" ] && ok "state dir $STATE_DIR" || bad "state dir missing: $STATE_DIR"
+  [ -f "$STATE_FILE" ] && ok "intent file present" || bad "intent file missing: $STATE_FILE"
+  [ -f "$UNIT" ] && ok "unit file present" || bad "unit file missing: $UNIT"
+  [ -f "$UDEV_RULE" ] && ok "udev rule present" || soft "udev rule missing: $UDEV_RULE"
+  [ -f "$SUDOERS" ] && ok "sudoers rule present" || soft "sudoers rule missing: $SUDOERS"
+  [ -f "$AUTOSTART" ] && ok "session autostart present" \
+                      || soft "no session autostart; the tray will not appear"
+
+  # The drift check that matters most.
+  if [ -f "$ENFORCER_DST" ] && [ -f "$REPO/scripts/fan_enforcer.py" ]; then
+    if cmp -s "$ENFORCER_DST" "$REPO/scripts/fan_enforcer.py"; then
+      ok "installed enforcer matches the working copy"
+    else
+      bad "DRIFT: $ENFORCER_DST differs from $REPO/scripts/fan_enforcer.py"
+      echo "           the service runs the installed copy, so repo edits do nothing."
+      echo "           fix: sudo scripts/install.sh"
+    fi
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    local state
+    state="$(systemctl is-active fan-enforcer.service 2>/dev/null || true)"
+    [ "$state" = "active" ] && ok "fan-enforcer.service active" \
+                           || bad "fan-enforcer.service is '${state:-unknown}', fans may be unheld"
+  fi
+
+  # Any surviving world-writable pwm rule is a latent hazard.
+  for rule in /etc/udev/rules.d/*fan-control*.rules; do
+    [ -e "$rule" ] || continue
+    # Strip comments first: the shipped rule explains the old `chmod a+w`
+    # mistake in prose, and grepping the raw file would flag its own warning.
+    if sed 's/#.*//' "$rule" | grep -q 'chmod a+w'; then
+      soft "$rule chmods hwmon pwm world-writable on every device"
+    fi
+  done
+  local live
+  live="$(ls -l /sys/class/hwmon/hwmon*/pwm1 2>/dev/null | head -1 | awk '{print $1, $3}')"
+  case "$live" in
+    ""|"-rw-------"*) ok "pwm attributes are not world-writable" ;;
+    *) soft "pwm attributes are $live" ;;
+  esac
+
+  if [ -x "$REPO/.venv/bin/pytest" ] || command -v pytest >/dev/null 2>&1; then
+    ok "test runner available"
+  else
+    soft "no pytest available; cannot run the suite"
+  fi
+
+  echo
+  if [ "$fail" -ne 0 ]; then
+    echo "health: FAILED (run: sudo scripts/install.sh)"
+    return 1
+  fi
+  echo "health: OK${warn_count:+ ($warn_count warning(s))}"
+  return 0
+}
+
+# ── install ──────────────────────────────────────────────────────────────────
+
+require_sources() {
+  [ -f "$REPO/scripts/fan_enforcer.py" ] || die "missing $REPO/scripts/fan_enforcer.py"
+  [ -f "$UNIT_SRC" ] || die "missing $UNIT_SRC"
+  [ -f "$REPO/scripts/60-fan-control.rules" ] \
+    || die "missing $REPO/scripts/60-fan-control.rules"
+}
+
+install_enforcer() {
+  # THE reason this script exists. Root-owned, outside the encrypted home.
+  run install -d -m 0755 -o root -g root "$LIB_DIR"
+  backup "$ENFORCER_DST"
+  run install -m 0755 -o root -g root "$REPO/scripts/fan_enforcer.py" "$ENFORCER_DST"
+}
+
+install_state_dir() {
+  # Owned by the controlling user, mirroring the udev delegation of raw fan
+  # control, so a slider move never demands a password. Root can always read.
+  run install -d -m 0755 -o "$CONTROLLING_USER" -g "$CONTROLLING_USER" "$STATE_DIR"
+  if [ -f "$STATE_FILE" ]; then
+    run chown "$CONTROLLING_USER:$CONTROLLING_USER" "$STATE_FILE"
+    run chmod 0644 "$STATE_FILE"
+  else
+    log "creating default intent (CPU full, GPU fan held off)"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY-RUN  would write default $STATE_FILE"
+    else
+      cat > "$STATE_FILE" <<'JSON'
+{
+  "version": 2,
+  "fans": {
+    "1": {"pwm": 255, "off": false, "auto": false},
+    "3": {"pwm": 0, "off": true, "auto": false}
+  }
+}
+JSON
+      chown "$CONTROLLING_USER:$CONTROLLING_USER" "$STATE_FILE"
+      chmod 0644 "$STATE_FILE"
+    fi
+  fi
+}
+
+install_unit() {
+  backup "$UNIT"
+  run install -m 0644 -o root -g root "$UNIT_SRC" "$UNIT"
+  if command -v systemctl >/dev/null 2>&1; then
+    run systemctl daemon-reload
+    run systemctl enable fan-enforcer.service
+    run systemctl restart fan-enforcer.service
+  else
+    warn "systemctl absent; skipping unit activation"
+  fi
+}
+
+install_udev_and_sudoers() {
+  backup "$UDEV_RULE"
+  run install -m 0644 -o root -g root "$REPO/scripts/60-fan-control.rules" "$UDEV_RULE"
+  # The legacy rule chmod'd pwm world-writable on every hwmon device and was
+  # only narrowed again by a later rule. Remove it so there is one scoped rule
+  # rather than two that contradict each other.
+  if [ -f "$UDEV_LEGACY" ]; then
+    backup "$UDEV_LEGACY"
+    run rm -f "$UDEV_LEGACY"
+  fi
+  if command -v udevadm >/dev/null 2>&1; then
+    run udevadm control --reload
+    run udevadm trigger --subsystem-match=hwmon
+  fi
+  if [ "$DRY_RUN" -eq 0 ]; then
+    printf '%%sudo ALL=(root) NOPASSWD: /sbin/modprobe dell_smm_hwmon force=1\n' > "$SUDOERS"
+    chmod 0440 "$SUDOERS"
+    log "RUN      installed $SUDOERS"
+  else
+    log "DRY-RUN  would install $SUDOERS"
+  fi
+}
+
+install_autostart() {
+  backup "$AUTOSTART"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN  would write $AUTOSTART"
+    return 0
+  fi
+  mkdir -p "$(dirname "$AUTOSTART")"
+  cat > "$AUTOSTART" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Fan Control
+GenericName=Fan tray and control panel
+Comment=Tray icon for fan speed, profiles and thermal guard. Click for the control panel.
+Exec=env PYTHONPATH=$REPO /usr/bin/python3 -m fan_control.gui.surface
+Icon=indicator-sensors-fan
+Categories=System;HardwareSettings;
+Keywords=fan;cooling;tray;thermal;dell;alienware;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+EOF
+  log "RUN      wrote $AUTOSTART"
+}
+
+write_manifest() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN  would record manifest $MANIFEST"
+    return 0
+  fi
+  mkdir -p "$(dirname "$MANIFEST")"
+  {
+    echo "installed=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    echo "repo=$REPO"
+    echo "enforcer=$ENFORCER_DST"
+    echo "enforcer_sha=$(sha256sum "$ENFORCER_DST" 2>/dev/null | cut -d' ' -f1)"
+    echo "unit=$UNIT"
+    echo "state=$STATE_FILE"
+    echo "udev=$UDEV_RULE"
+    echo "autostart=$AUTOSTART"
+  } > "$MANIFEST"
+  log "RUN      recorded manifest $MANIFEST"
+}
+
+main() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) DRY_RUN=1 ;;
+      --health)  ACTION="health" ;;
+      -h|--help)
+        sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+        exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+
+  if [ "$ACTION" = "health" ]; then
+    health
+    exit $?
+  fi
+
+  require_sources
+  need_root "$@"
+
+  log "repo=$REPO user=$CONTROLLING_USER home=$TARGET_HOME dry_run=$DRY_RUN"
+  install_enforcer
+  install_state_dir
+  install_unit
+  install_udev_and_sudoers
+  install_autostart
+  write_manifest
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo
+    log "dry run complete; nothing was changed"
+    exit 0
+  fi
+
+  echo
+  log "installed. verifying:"
+  echo
+  health
+}
+
+main "$@"
