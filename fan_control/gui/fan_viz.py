@@ -225,7 +225,7 @@ class FanViz:
         # "RPM" label
         cr.set_font_size(10)
         cr.set_source_rgb(*FG_MUTED)
-        rpm_ext = cr.text_extents("RPM")
+        cr.text_extents("RPM")
         cr.move_to(cx + ext.width / 2 + 4, text_y - 4)
         cr.show_text("RPM")
 

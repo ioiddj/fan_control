@@ -22,13 +22,18 @@ dev = [
 ]
 
 [project.scripts]
-fan-control = "fan_control.app:main"
+# The tray icon + control window is the primary surface. It runs on the system
+# interpreter because it needs PyGObject/XApp, which are apt packages rather
+# than pip installs. The TUI below needs the pip deps, so it runs from .venv.
+fan-control = "fan_control.gui.surface:main"
+fan-control-tui = "fan_control.app:main"
 fan-cli = "fan_control.cli:main"
 fan-ctl = "fan_control.ctl:main"
 fan-sample = "fan_control.sample:main"
-fan-control-gui = "fan_control.gui.app:main"
 fan-control-tray = "fan_control.gui.tray:main"
 fan-control-slider = "fan_control.gui.slider_tray:main"
+# Superseded by fan-control; kept because they are still installed entry points.
+fan-control-gui-legacy = "fan_control.gui.app:main"
 
 [tool.uv]
 package = true

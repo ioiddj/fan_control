@@ -191,7 +191,8 @@ class ThermalGuard:
                 self.level = target
                 self.cool_since = None if target == 0 else self.cool_since
         else:
-            self.cool_since = None if target == self.level and target > 0 and pkg >= self.th.warn_c else self.cool_since
+            unchanged = target == self.level and target > 0 and pkg >= self.th.warn_c
+            self.cool_since = None if unchanged else self.cool_since
             if pkg < self.th.exit_c and (gpu is None or gpu < self.th.exit_c):
                 if self.cool_since is None and self.level > 0:
                     self.cool_since = now

@@ -7,7 +7,7 @@ import time
 from collections import deque
 from typing import Any
 
-from fan_control.gui.colors import BRAND_A, BRAND_B, FG, FG_FAINT, FG_MUTED, SEP
+from fan_control.gui.colors import BRAND_A, BRAND_B, FG_MUTED, SEP
 
 
 class TimeSeriesChart:

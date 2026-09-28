@@ -35,14 +35,34 @@ fanctl enforcer status|once|restart
 
 ## Gates before fossil commit
 
+**One command runs everything:**
+
 ```bash
-.venv/bin/pytest tests/ -q
-# linters live in verizon-router venv (fan_control has no flake8/mypy):
-/home/user/workspace/verizon-router/.venv/bin/flake8 fan_control/ctl.py scripts/fanctl tests/test_ctl.py --max-line-length=120
-/home/user/workspace/verizon-router/.venv/bin/mypy fan_control/ctl.py --ignore-missing-imports
-# runtime: fanctl triage → HEALTHY (or document why not)
+./scripts/check.sh            # pytest, flake8 (whole package), import check,
+                              # mypy (headless core), shellcheck + bash -n
+./scripts/check.sh --quick    # skip the slow gates
+```
+
+The gate is `scripts/check.sh` because the old list named specific files, and
+37 findings accumulated in everything it did not mention — including a
+`NameError` in a shipped entry point that only fired at startup. It lints the
+whole package every time.
+
+Requirements: pytest in `.venv`; flake8/mypy in the sibling
+`verizon-router/.venv` (override with `TOOLS_VENV=`); `python3-cairo` for the
+GUI charts. The import check runs each module under the system interpreter
+(the GUI needs PyGObject from apt) and retries failures in `.venv` (the TUI
+needs the pip deps) — so the two interpreters are a documented split, not an
+accident.
+
+```bash
 fossil commit -m "subject" -- path/to/file ...
 ```
+
+**Two interpreters, on purpose:** the tray/control window runs on the system
+`python3` (PyGObject, XApp and cairo are apt packages, not pip). The TUI runs
+from `.venv` (textual, pyfiglet). Do not add a pip-only import to `fan_control/gui/`
+or a system-only import to `fan_control/app.py`.
 
 **Fossil footgun:** open with `fossil open --force`, **never** `--empty`
 (unlinked checkout → commit fails with “open branch named trunk already exists”).

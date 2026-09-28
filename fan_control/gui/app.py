@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import time
 from typing import Any
 
 from fan_control import config, hardware
@@ -167,7 +166,7 @@ class FanControlGui:
 
         # ── initial data load + refresh loop ─────────────────────────────
         self._refresh()
-        self._tick_tid = GLib.timeout_add(2000, self._tick)
+        self._tick_tid = self._GLib.timeout_add(2000, self._tick)
 
     # ── fan selection ────────────────────────────────────────────────────
 
@@ -349,7 +348,7 @@ class FanControlGui:
 
     def _rebuild_fan_cards(self, fans: list) -> None:
         container = self._dashboard._fc_card_box
-        Gtk = self._Gtk
+        self._Gtk
 
         # Clear old cards
         for child in container.get_children():
@@ -374,8 +373,7 @@ class FanControlGui:
     # ── keyboard ─────────────────────────────────────────────────────────
 
     def _on_key_press(self, _widget: Any, event: Any) -> bool:
-        from gi.repository import Gdk
-        keyval = event.keyval
+        event.keyval
         # Any key dismisses help overlay
         if self._help_overlay.is_visible:
             self._help_overlay.hide()

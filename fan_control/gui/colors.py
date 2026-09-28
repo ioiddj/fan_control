@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # RGB tuples (0.0–1.0) for Cairo
 BG = (0.125, 0.122, 0.149)        # #201F26 Pepper — screen
-BG_SUBTLE = (0.176, 0.173, 0.212) # #2D2C36 BBQ — surfaces
+BG_SUBTLE = (0.176, 0.173, 0.212)  # #2D2C36 BBQ — surfaces
 FG = (0.925, 0.922, 0.941)        # #ECEBF0 Sash — primary text
 FG_MUTED = (0.522, 0.514, 0.573)  # #858392 Squid — labels
 FG_FAINT = (0.376, 0.373, 0.420)  # #605F6B Oyster — dim text

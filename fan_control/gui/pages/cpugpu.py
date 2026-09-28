@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from fan_control.gui.colors import BRAND_B, DANGER, FG, FG_FAINT, SUCCESS, WARN
-
 
 def build_cpugpu_page(on_action: Callable[[str, int], None] | None = None) -> Any:
     gi, Gtk = _require_gtk()

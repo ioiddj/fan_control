@@ -36,9 +36,7 @@ def bind_accelerators(
     """
     accel = Gtk.AccelGroup()
     window.add_accel_group(accel)
-    Gdk = gi.require_version("Gdk", "3.0") or __import__("gi.repository", fromlist=["Gdk"]).Gdk
     gi.require_version("Gdk", "3.0")
-    from gi.repository import Gdk
 
     def _bind(key_name: str, mod: int, action_name: str) -> None:
         cb = callbacks.get(action_name)
@@ -76,7 +74,6 @@ class HelpOverlay:
 
     def create(self, window: Any) -> Any:
         """Build the overlay widget (hidden by default)."""
-        from fan_control.gui.colors import HEX
         self._window = window
 
         gi, Gtk = _require_gtk()

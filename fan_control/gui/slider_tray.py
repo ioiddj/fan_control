@@ -17,7 +17,6 @@ import json
 import os
 import signal
 import sys
-import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -167,7 +166,6 @@ def require_gtk():
         import gi
     except ImportError:
         raise SystemExit("PyGObject (gi) not installed")
-    import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk, Gdk, Gio
     return gi, Gtk, Gdk, Gio
@@ -194,8 +192,12 @@ class FanSliderTray:
         sys.exit(0)
 
     def _icon_name(self) -> str:
-        for name in ("indicator-sensors-fan", "utilities-power-management",
-                      "system-power", "preferences-desktop-screensaver"):
+        for name in (
+            "indicator-sensors-fan",
+            "utilities-power-management",
+            "system-power",
+            "preferences-desktop-screensaver",
+        ):
             theme = self._Gtk.IconTheme.get_default()
             if theme.has_icon(name):
                 return name
@@ -419,7 +421,7 @@ class FanSliderTray:
             for f in fans:
                 idx = f["index"]
                 spec = self._state.get(idx, {})
-                val = f"{spec.get('pwm','?')}" if not spec.get("auto") else "auto"
+                val = f"{spec.get('pwm', '?')}" if not spec.get("auto") else "auto"
                 parts.append(f"fan{idx}: {val}")
             tooltip = f"Fan Control · {', '.join(parts)}"
         else:

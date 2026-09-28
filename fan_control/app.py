@@ -101,6 +101,7 @@ SOCKET_ACTION_METHODS = {
     "processor_max": "_cmd_fan1_max",
 }
 
+
 class FanControlApp(App):
 
     TITLE = ""

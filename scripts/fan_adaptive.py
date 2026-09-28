@@ -312,7 +312,7 @@ class FanController:
         self.grind_count += 1
         self.consecutive_grinds += 1
         log(f"GRINDING DETECTED (event #{self.grind_count}) — STOPPING FAN IMMEDIATELY")
-        log(f"  Fan does zero cooling while grinding. Stopping to protect bearing.")
+        log("  Fan does zero cooling while grinding. Stopping to protect bearing.")
 
         self.state = State.GRINDING
         self.state_enter_time = time.monotonic()
@@ -379,7 +379,7 @@ class FanController:
             self.state = State.NORMAL
             self.consecutive_grinds = 0  # reset backoff
             restore_cpu()
-            log(f"  CPU restored to full performance")
+            log("  CPU restored to full performance")
         else:
             log(f"RESTART: pwm → {self.restart_pwm}/{self.target_pwm} "
                 f"rpm={rpm} var={var:.0f}")
@@ -485,7 +485,7 @@ def run_controller(fan_index: int, target_pwm: int, max_temp: float,
     try:
         while True:
             rpm = read_rpm(hwmon, fan_index)
-            state = ctrl.feed_rpm(rpm)
+            ctrl.feed_rpm(rpm)
 
             # Apply PWM (daemon-style enforcement against EC)
             if ctrl.current_pwm != read_pwm(hwmon, fan_index):

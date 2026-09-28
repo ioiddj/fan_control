@@ -5,12 +5,10 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from fan_control.gui.colors import DANGER, FG, FG_FAINT, SUCCESS
 from fan_control.gui.charts import TimeSeriesChart
 
 try:
-    from fanviz.fan_widget import FanWidget as FanViz, FanProps
-    from fanviz.selection import SelectionMode
+    from fanviz.fan_widget import FanWidget as FanViz
     _HAS_FANVIZ = True
 except ImportError:
     from fan_control.gui.fan_viz import FanViz
@@ -94,7 +92,11 @@ def build_dashboard_page(
     return page
 
 
-def create_fan_card(fan_index: int, label: str, on_action: Callable[[str, int], None] | None = None) -> tuple[Any, FanViz]:
+def create_fan_card(
+    fan_index: int,
+    label: str,
+    on_action: Callable[[str, int], None] | None = None,
+) -> tuple[Any, FanViz]:
     """Create a single fan card widget with embedded FanViz."""
     gi, Gtk = _require_gtk()
 
@@ -140,7 +142,7 @@ def create_fan_card(fan_index: int, label: str, on_action: Callable[[str, int], 
         btn.set_size_request(35, -1)
         btn.set_name(f"fan{fan_index}_level_{lvl}")
         if on_action:
-            btn.connect("clicked", lambda _b, l=lvl, fi=fan_index: on_action("level", fi, l))
+            btn.connect("clicked", lambda _b, lv=lvl, fi=fan_index: on_action("level", fi, lv))
         lvl_row.pack_start(btn, False, False, 0)
     card.pack_start(lvl_row, False, False, 0)
 

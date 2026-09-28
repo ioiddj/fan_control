@@ -1,0 +1,89 @@
+"""Import every module in the package and report the ones that fail.
+
+A clean lint run is not proof the package still loads: removing "unused"
+imports deletes ones that are only referenced dynamically, and nothing else in
+the gate notices until a user runs a command that hits the broken path.
+
+Kept as a script rather than shell because the retry logic (some modules need
+the pip deps and only load from the venv) is clearer in Python than as nested
+``while read`` loops in a pipeline.
+
+Usage: python3 scripts/check_imports.py [--repo PATH]
+Exit 0 if every module imports under either interpreter.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import subprocess
+import sys
+from pathlib import Path
+
+#: Modules that legitimately need the pip dependencies (the TUI), so they are
+#: expected to fail on the system interpreter and be retried in the venv.
+VENV_FALLBACK = "PIP_DEPS"
+
+
+def module_names(repo: Path) -> list[str]:
+    names = []
+    for path in sorted((repo / "fan_control").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(repo)
+        name = ".".join(rel.with_suffix("").parts)
+        # A __main__ module is a script body, not a library: fan_control's runs
+        # the TUI at import time and blocks on a terminal. Importing one to
+        # "check" it hangs the gate, which is worse than not checking it.
+        if rel.name == "__main__.py":
+            continue
+        names.append(name)
+    return names
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent))
+    args = ap.parse_args()
+    repo = Path(args.repo).resolve()
+    venv_python = repo / ".venv" / "bin" / "python3"
+    # Running a script puts scripts/ on sys.path, not the package root, so the
+    # package would not be importable without this.
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+
+    names = module_names(repo)
+    broken: dict[str, str] = {}
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except Exception as exc:  # noqa: BLE001 - report anything, judge later
+            broken[name] = f"{type(exc).__name__}: {exc}"
+
+    if broken and venv_python.exists():
+        for name, err in list(broken.items()):
+            try:
+                proc = subprocess.run(
+                    [str(venv_python), "-c",
+                     "import importlib,sys; importlib.import_module(sys.argv[1])", name],
+                    capture_output=True, text=True, timeout=60, cwd=str(repo),
+                )
+            except subprocess.TimeoutExpired:
+                # A module that blocks on import is a finding, not a pass.
+                broken[name] += " (timed out in the venv: it blocks on import)"
+                continue
+            if proc.returncode == 0:
+                del broken[name]
+
+    if not broken:
+        print(f"    all {len(names)} modules import")
+        return 0
+
+    print(f"    {len(broken)} of {len(names)} modules fail to import:")
+    for name, err in sorted(broken.items()):
+        print(f"      {name}: {err}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

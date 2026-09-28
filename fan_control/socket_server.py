@@ -45,16 +45,21 @@ async def serve(handler: CommandHandler) -> None:
         lambda r, w: _connection(r, w, handler),
         path=str(SOCKET_PATH),
     )
-    # Set socket permissions to 0666 so non-root CLI can talk to it
-    fd = server.sockets[0].fileno()
-    os.chmod(SOCKET_PATH, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH)
+    # 0666 so a non-root CLI can talk to it. The socket carries fan control, so
+    # this is worth stating plainly rather than leaving as a magic constant.
+    os.chmod(SOCKET_PATH, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
+             | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH)
 
     async with server:
         await server.serve_forever()
 
 
-async def _connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, handler: CommandHandler) -> None:
-    addr = writer.get_extra_info("peername")
+async def _connection(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    handler: CommandHandler,
+) -> None:
+    writer.get_extra_info("peername")
     try:
         while True:
             data = await reader.read(4096)

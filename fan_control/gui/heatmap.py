@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from fan_control.gui.colors import FG, FG_FAINT, FG_MUTED, SEP, temp_to_rgb
