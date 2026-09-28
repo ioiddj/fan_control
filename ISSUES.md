@@ -134,6 +134,45 @@ hicolor status/.
 
 ---
 
+## ISS-009 — Intermediate PWM duty is inert: fan1 runs at 7300 rpm for any duty 1-255
+
+- **status:** `open` · **severity:** `high` · **date:** 2026-09-27
+- **tags:** ec, pwm, hardware-truth, ui-honesty
+
+**What:** A duty sweep driven through intent (so the enforcer held each value
+for 4 s, GPU fan off throughout) produced **no speed change at all**:
+
+| intent pwm1 | fan1 rpm | cooling level read |
+|---|---|---|
+| 255 | 7300 | 0 |
+| 128 | 7300 | 0 |
+| 1 | 7300 | 2 |
+| 255 (restored) | 7300 | 0 |
+
+So on this m15 R2 the CPU fan is effectively **binary**: full speed, or off.
+A 0-100% speed slider or dial would be decorative — it would move, it would
+report a duty, and the fan would not change. `gui/slider_tray.py` is
+precisely such a slider surface, which is the most likely reason the tray
+looked non-functional.
+
+**Mechanism (from `scripts/fan_enforcer.py:apply_once`):** the discrete
+cooling level is set to `2` (full) only when `duty >= 255`; at any lower duty
+the level is left at whatever it was, and `cur_state` is sticky. The enforcer
+writes `pwm1 = 128`, but the EC keeps driving the level it was last given, so
+the raw PWM write is ignored. This is the same EC behaviour
+`HARDWARE_NOTES.md` records as "discrete levels are more reliable than raw
+PWM" — now measured rather than assumed.
+
+**Potential fix:** Treat the hardware's real state set as the contract:
+`FULL`, `OFF` (EC floor ~500-700 rpm), `AUTO`. Expose only those in any UI, and
+have the enforcer drive the **cooling level** rather than raw PWM for non-max
+duties. Before building a continuous control, measure whether level `1`
+(MEDIUM) gives a genuinely distinct, stable speed; if it does, the honest UI is
+a 3-4 state selector, not a dial. A dial is only shippable if a measured
+duty-to-rpm curve exists to back it.
+
+---
+
 ## Backlog / parked
 
 | id | note |
