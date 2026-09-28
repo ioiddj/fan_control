@@ -276,6 +276,10 @@ class FanControlTray:
 
 def main(argv: list[str] | None = None) -> None:
     """Entry point for ``fan-control-tray``."""
+    from fan_control.gui.single import ensure_single
+    if not ensure_single("tray"):
+        print("fan-control-tray: already running, exiting", file=sys.stderr)
+        raise SystemExit(0)
     try:
         tray = FanControlTray()
     except GuiUnavailableError as exc:

@@ -26,11 +26,12 @@ is precisely the failure this whole exercise exists to end.
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, TextIO
 
 from . import config, hardware, intent, states
 from .states import FanState
@@ -125,8 +126,11 @@ class Snapshot:
         return self.module_loaded and self.enforcer_active == "active"
 
 
-#: Single-instance guard. Two surfaces would double-poll and fight over the
-#: icon; the previous tree autostarted two tray processes at once.
+#: Single-instance guard. Two surfaces would double-poll, fight over the icon
+#: and make the panel's numbers disagree with themselves. The previous tree
+#: autostarted two tray processes at once and this was never enforced, only
+#: avoided by removing one autostart entry - which stops the accident, not the
+#: next person who types the command twice.
 LOCK_PATH = Path.home() / ".config" / "fan_control" / "surface.lock"
 
 #: The states the CPU fan can actually be *commanded* to.
@@ -143,6 +147,33 @@ CPU_STATES: tuple[FanState, ...] = tuple(
 
 class SurfaceError(Exception):
     """A user-facing failure. The message is shown verbatim in the panel."""
+
+
+class AlreadyRunning(SurfaceError):
+    """Another surface holds the lock."""
+
+
+def acquire_lock(path: Optional[Path] = None) -> TextIO:
+    """Take an exclusive advisory lock, or raise AlreadyRunning.
+
+    Uses flock, so the lock is released by the kernel if the process is killed
+    and cannot go stale the way a pidfile does.
+    """
+    import fcntl
+
+    target = path or LOCK_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle = target.open("w")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise AlreadyRunning(
+            "Fan Control is already running - use the tray icon it left behind"
+        ) from exc
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
 
 
 class SurfaceController:

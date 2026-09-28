@@ -75,6 +75,7 @@ class SurfaceApp:
         self._state_buttons: dict[tuple[int, FanState], Any] = {}
         self._thermal_cache = ""
         self._thermal_at = 0.0
+        self._lock: Any = None
         self._busy = threading.Lock()
         self._pending = False
 
@@ -458,6 +459,9 @@ class SurfaceApp:
             GLib.source_remove(self._timer)
             self._timer = None
         self._pool.shutdown(wait=False, cancel_futures=True)
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
         Gtk.main_quit()
 
     def run(self, show_panel: bool = False) -> int:
@@ -467,6 +471,12 @@ class SurfaceApp:
             return 1
         if not Gtk.init_check(None)[0]:
             print("fan-control: GTK could not open a display", file=sys.stderr)
+            return 1
+
+        try:
+            self._lock = surface.acquire_lock()
+        except surface.AlreadyRunning as exc:
+            print(f"fan-control: {exc}", file=sys.stderr)
             return 1
 
         self._icon, self._icon_kind = self._build_icon()

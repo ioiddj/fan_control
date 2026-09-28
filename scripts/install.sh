@@ -178,12 +178,22 @@ install_state_dir() {
     if [ "$DRY_RUN" -eq 1 ]; then
       log "DRY-RUN  would write default $STATE_FILE"
     else
+      # Same shape and formatting the intent spine writes, so the file looks
+      # identical whether a tool or this installer created it.
       cat > "$STATE_FILE" <<'JSON'
 {
   "version": 2,
   "fans": {
-    "1": {"pwm": 255, "off": false, "auto": false},
-    "3": {"pwm": 0, "off": true, "auto": false}
+    "1": {
+      "pwm": 255,
+      "off": false,
+      "auto": false
+    },
+    "3": {
+      "pwm": 0,
+      "off": true,
+      "auto": false
+    }
   }
 }
 JSON

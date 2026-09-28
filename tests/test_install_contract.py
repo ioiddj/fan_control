@@ -28,7 +28,7 @@ def test_every_file_the_installer_needs_is_in_the_repo():
 
 def test_unit_executes_nothing_from_the_encrypted_home():
     text = UNIT_SRC.read_text()
-    exec_line = next(l for l in text.splitlines() if l.startswith("ExecStart="))
+    exec_line = next(ln for ln in text.splitlines() if ln.startswith("ExecStart="))
     assert "/home/" not in exec_line, (
         f"ExecStart points into the encrypted home, which is unreadable at "
         f"boot: {exec_line}"
@@ -80,3 +80,24 @@ def test_uninstaller_guards_its_mutation_too():
         assert not stripped.startswith(("pkill ", "rm -f", "rm -rf")), (
             f"unguarded mutation in uninstaller: {stripped}"
         )
+
+
+def test_installers_default_intent_matches_the_spine_format():
+    """A file that parses the same but looks different confuses the next reader.
+
+    The installer writes a default when none exists. If its formatting drifts
+    from `intent.dumps()`, a diff after a purge-and-reinstall looks like a
+    change when nothing changed.
+    """
+    import re
+    from fan_control import intent
+
+    text = INSTALL.read_text()
+    block = re.search(r"cat > \"\$STATE_FILE\" <<'JSON'\n(.*?)\nJSON", text, re.S)
+    assert block, "installer no longer creates a default intent file"
+    default = block.group(1)
+
+    produced = intent.loads(default)
+    assert {i: it.duty for i, it in produced.items()} == {1: 255, 3: 0}
+    # Formatting parity, not just semantic parity.
+    assert default.strip() == intent.dumps(produced).strip()

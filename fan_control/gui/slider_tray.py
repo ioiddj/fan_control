@@ -445,6 +445,10 @@ class FanSliderTray:
 
 
 def main(argv=None) -> None:
+    from fan_control.gui.single import ensure_single
+    if "--once" not in (argv or sys.argv) and not ensure_single("slider"):
+        print("fan-control-slider: already running, exiting", file=sys.stderr)
+        raise SystemExit(0)
     if "--once" in (argv or sys.argv):
         state = load_desired()
         for idx, spec in reversed(state.items()):

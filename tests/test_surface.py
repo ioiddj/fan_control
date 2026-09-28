@@ -288,3 +288,31 @@ def test_refresh_forces_an_enforcer_reread(ctl, monkeypatch):
 
 def test_sampling_and_enforcer_polling_have_separate_cadences(ctl):
     assert surface.ENFORCER_POLL_SECONDS > surface.SAMPLE_SECONDS
+
+
+# ── single instance ─────────────────────────────────────────────────────────
+
+def test_second_surface_refuses_to_start(tmp_path):
+    """Two surfaces would double-poll and contradict each other's numbers."""
+    lock = tmp_path / "surface.lock"
+    held = surface.acquire_lock(lock)
+    try:
+        with pytest.raises(surface.AlreadyRunning, match="already running"):
+            surface.acquire_lock(lock)
+    finally:
+        held.close()
+
+
+def test_lock_is_reusable_after_release(tmp_path):
+    lock = tmp_path / "surface.lock"
+    first = surface.acquire_lock(lock)
+    first.close()
+    second = surface.acquire_lock(lock)
+    second.close()
+
+
+def test_lock_directory_is_created(tmp_path):
+    lock = tmp_path / "nested" / "deeper" / "surface.lock"
+    handle = surface.acquire_lock(lock)
+    assert lock.exists()
+    handle.close()
