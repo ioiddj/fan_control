@@ -17,3 +17,5 @@ nuitka-crash-report.xml
 *.enc
 *.key
 *.pem
+.venv/*
+.venv-gui/*

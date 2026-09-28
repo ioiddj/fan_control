@@ -13,7 +13,17 @@ set -Eeuo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
-VENV="$REPO/.venv"
+# One runner for the whole suite. It has to be a venv created with
+# --system-site-packages, because PyGObject/XApp/cairo are apt packages while
+# pytest and the TUI deps are pip installs. Two interpreters meant two runners
+# and two ways for a test to pass in CI and fail on the machine.
+#
+#   python3 -m venv --system-site-packages .venv-gui
+#   .venv-gui/bin/pip install -e ".[dev]" pytest-asyncio
+#
+# DISPLAY is unset for the whole gate: conftest starts a private Xvfb so no test
+# can reach the operator's session, or another agent's GUI work.
+VENV="$REPO/.venv-gui"
 # The lint/type venv lives in a sibling checkout; override to point elsewhere.
 TOOLS="${TOOLS_VENV:-/home/user/workspace/verizon-router/.venv}"
 MAXLEN=110
@@ -26,13 +36,21 @@ step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 ok()   { printf '    \033[32mok\033[0m   %s\n' "$1"; pass=$((pass + 1)); }
 fail() { printf '    \033[31mFAIL\033[0m %s\n' "$1"; exit 1; }
 
-# ── tests ────────────────────────────────────────────────────────────────────
-step "pytest"
+# ── tests: headless suite, then GUI suite on a private Xvfb ─────────────────
+step "pytest (headless suite, no display)"
 if [ -x "$VENV/bin/pytest" ]; then
-  "$VENV/bin/pytest" tests/ -q || fail "pytest"
-  ok "pytest"
+  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m "not gui" || fail "pytest (headless)"
+  ok "pytest (headless)"
 else
-  fail "no pytest at $VENV/bin/pytest"
+  fail "no pytest at $VENV/bin/pytest - see the header of this script"
+fi
+
+step "pytest (GUI suite, private Xvfb)"
+if command -v Xvfb >/dev/null 2>&1; then
+  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m gui || fail "pytest (gui)"
+  ok "pytest (gui)"
+else
+  printf '    \033[33mskip\033[0m GUI suite (install xvfb)\n'
 fi
 
 # ── lint, whole package ──────────────────────────────────────────────────────

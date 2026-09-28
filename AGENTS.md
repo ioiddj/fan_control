@@ -38,8 +38,8 @@ fanctl enforcer status|once|restart
 **One command runs everything:**
 
 ```bash
-./scripts/check.sh            # pytest, flake8 (whole package), import check,
-                              # mypy (headless core), shellcheck + bash -n
+./scripts/check.sh            # ~20s: both test tiers, flake8 (whole package),
+                              # import check, mypy, shellcheck + bash -n
 ./scripts/check.sh --quick    # skip the slow gates
 ```
 
@@ -48,21 +48,47 @@ The gate is `scripts/check.sh` because the old list named specific files, and
 `NameError` in a shipped entry point that only fired at startup. It lints the
 whole package every time.
 
-Requirements: pytest in `.venv`; flake8/mypy in the sibling
-`verizon-router/.venv` (override with `TOOLS_VENV=`); `python3-cairo` for the
-GUI charts. The import check runs each module under the system interpreter
-(the GUI needs PyGObject from apt) and retries failures in `.venv` (the TUI
-needs the pip deps) — so the two interpreters are a documented split, not an
-accident.
+**One test runner, deliberately.** PyGObject/XApp/cairo are apt packages while
+pytest and the TUI deps are pip installs, so the test venv is built with
+`--system-site-packages`:
+
+```bash
+python3 -m venv --system-site-packages .venv-gui
+.venv-gui/bin/pip install -e ".[dev]" pytest-asyncio
+```
+
+Two interpreters meant two runners and two ways for a test to pass on one
+machine and fail on another. `.venv` still exists for the TUI, but the gate runs
+everything from `.venv-gui`. flake8/mypy come from the sibling
+`verizon-router/.venv` (override with `TOOLS_VENV=`).
+
+**The GUI suite never touches the live session.** `check.sh` unsets `DISPLAY`
+and `tests/conftest.py` starts a private Xvfb on a free display numbered ≥ 90,
+tearing it down afterwards. If Xvfb is absent the GUI tests skip with a reason —
+they never fall back to the real display, because that fallback is precisely
+the collision this prevents. Three tests assert the isolation itself, so the
+guarantee cannot rot.
+
+```bash
+.venv-gui/bin/pytest tests/ -q -m "not gui"   # headless, no display needed
+.venv-gui/bin/pytest tests/ -q -m gui         # GUI, private Xvfb
+```
+
+GUI tests build the real widget tree and drive the real signal handlers, with
+a temp intent file, a temp lock and an injected sampler — no test can reach the
+EC or change the machine's cooling. They assert wiring and effect, not pixels: a
+test that fails on "the theme changed" says nothing, and it cannot catch the
+bug class that bit this project, which is a control that renders correctly and
+does nothing when clicked.
+
+**Do not verify by driving the GUI by hand.** Clicking the live display and
+screenshotting it collides with the desktop and with other agents working on
+GUI apps. Assert on behaviour in the suite. If a screenshot is genuinely needed,
+capture it under Xvfb and commit it.
 
 ```bash
 fossil commit -m "subject" -- path/to/file ...
 ```
-
-**Two interpreters, on purpose:** the tray/control window runs on the system
-`python3` (PyGObject, XApp and cairo are apt packages, not pip). The TUI runs
-from `.venv` (textual, pyfiglet). Do not add a pip-only import to `fan_control/gui/`
-or a system-only import to `fan_control/app.py`.
 
 **Fossil footgun:** open with `fossil open --force`, **never** `--empty`
 (unlinked checkout → commit fails with “open branch named trunk already exists”).

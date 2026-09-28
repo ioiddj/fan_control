@@ -64,8 +64,15 @@ def _have_display() -> bool:
 class SurfaceApp:
     """Tray icon plus control window, driven by one shared sampler."""
 
-    def __init__(self, controller: Optional[surface.SurfaceController] = None) -> None:
+    def __init__(
+        self,
+        controller: Optional[surface.SurfaceController] = None,
+        lock_path: Optional[Path] = None,
+    ) -> None:
         self.ctl = controller or surface.SurfaceController()
+        # Injectable so a test can take the single-instance lock in a temp dir
+        # instead of fighting the running surface for the real one.
+        self._lock_path = lock_path
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fan-sample")
         self._window: Optional[Gtk.Window] = None
         self._icon: Any = None
@@ -455,29 +462,30 @@ class SurfaceApp:
         return False
 
     def _quit(self) -> None:
-        if self._timer is not None:
-            GLib.source_remove(self._timer)
-            self._timer = None
         self._pool.shutdown(wait=False, cancel_futures=True)
-        if self._lock is not None:
-            self._lock.close()
-            self._lock = None
+        self.shutdown()
         Gtk.main_quit()
 
-    def run(self, show_panel: bool = False) -> int:
+    def build(self, show_panel: bool = False) -> bool:
+        """Construct the tray, menu and timer. Does not enter the main loop.
+
+        Split out from run() so the widget tree can be built and asserted on in
+        a test without Gtk.main() blocking. Returns False if GTK or the display
+        is unavailable, or another surface holds the lock.
+        """
         if not _have_display():
             print("fan-control: no display available; use `fanctl` instead",
                   file=sys.stderr)
-            return 1
+            return False
         if not Gtk.init_check(None)[0]:
             print("fan-control: GTK could not open a display", file=sys.stderr)
-            return 1
+            return False
 
         try:
-            self._lock = surface.acquire_lock()
+            self._lock = surface.acquire_lock(self._lock_path)
         except surface.AlreadyRunning as exc:
             print(f"fan-control: {exc}", file=sys.stderr)
-            return 1
+            return False
 
         self._icon, self._icon_kind = self._build_icon()
         # Signal support differs between the two backends and neither is
@@ -499,7 +507,23 @@ class SurfaceApp:
         GLib.idle_add(self._tick)
         if show_panel:
             GLib.idle_add(self._show_window)
-        return Gtk.main()
+        return True
+
+    def run(self, show_panel: bool = False) -> int:
+        """Build, then hand control to GTK until Quit."""
+        if not self.build(show_panel=show_panel):
+            return 1
+        Gtk.main()
+        return 0
+
+    def shutdown(self) -> None:
+        """Stop sampling and release the lock. Safe to call twice."""
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
 
 
 def _profiles():
