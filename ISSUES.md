@@ -446,3 +446,53 @@ enforcer tick does not revert it, and assert a deliberate EC override *is*
 corrected. Both directions, so neither authority is silently dropped.
 
 **related:** ISS-010, ISS-011
+
+### 012a — the guard log is a FEEDBACK TRACE, not an experiment: do not use it as level→temp ground truth
+
+- **status:** `open` · **severity:** `high` · **date:** 2026-09-30
+
+**The trap.** `/tmp/thermal_guard.log` looks like a ready-made thermal dataset
+and is the obvious thing to reach for. Grouping its 133 observations by the level
+recorded on each line gives a beautifully clean table:
+
+| level | n | mean pkg | peak pkg |
+|---|---|---|---|
+| 0 | 67 | 59.8 °C | 86 °C |
+| 1 | 26 | 91.8 °C | 94 °C |
+| 2 | 6 | 95.7 °C | 96 °C |
+| 3 | 8 | 97.4 °C | 98 °C |
+| 4 | 26 | 99.7 °C | 100 °C |
+
+It reads as "faster fans, hotter CPU", which is backwards and wrong.
+
+**Why.** The level on each line is the level the guard *just applied in response
+to* the temperature on that line. Level is a function of temperature, not an
+independent variable, so the table is reverse causation. The monotonically
+rising means are the guard's own thresholds (warn 90 / hot 95 / crit 97 /
+emg 99) being written back into the data as if they were measurements. A
+correlation computed on it lands outside [-1, 1] (r = -194), which is the tell
+that the variables are not independent samples at all.
+
+**Consequence.** Using this as the empirical response curve would teach a model
+that raising the fan speed raises CPU temperature — actively dangerous advice
+for a cooling system, and it would be learned from 133 rows of the guard doing
+its job correctly.
+
+**Fix / correct method.** A response curve needs the fan level set
+*independently* of temperature and the load held fixed, which means an
+experiment, not a log:
+
+- For each level 0/1/2, write the level, apply a **fixed** synthetic load, and
+  record steady-state package temp and settle time via `fan_control.collect`.
+- N repetitions per level with a manifest per run; randomise order to avoid
+  drift masquerading as a level effect.
+- Record ambient and starting temp so runs are comparable or discardable.
+- Note the ceiling honestly: level 0 has no steady state under load — it climbs
+  until the guard intervenes, which is itself the result.
+
+**Also.** `/tmp/thermal_guard.log` is in tmpfs and is the only real series on
+this machine; it must be copied to `data/` before a reboot or it is gone. Its
+throttle counters remain the best available ground truth for "this machine was
+too hot" — that is a legitimate use, unlike the level→temp inference.
+
+**related:** ISS-012, CHG-007
