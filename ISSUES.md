@@ -272,3 +272,136 @@ rewrite a mixed "on + off" intent to the nearest achievable shared level (1)
 instead of silently zeroing the CPU fan, and surface the conflict at apply time.
 Also make `status` report the EC level and the in-force intent path, and drop
 the over-max RPM reading rather than printing it as evidence.
+
+## ISS-011 — merge the enforcer and the control surface; they fight, and the seam is the bug farm
+
+- **status:** `open`
+- **severity:** `high`
+- **date:** 2026-09-30
+- **tags:** architecture, dual-write, intent, drift
+
+**What.** The root enforcer (`scripts/fan_enforcer.py`, 312 lines, run as root by
+`fan-enforcer.service` from a **vendored copy** at
+`/usr/local/lib/fan-control/fan_enforcer.py`) and the control surfaces
+(`fan_control/ctl.py`, `hardware.py`, `intent.py`, the TUI, the GTK surface) are
+two independent programs that meet only at `/etc/fan-control/desired.json`. They
+have duplicated implementations of the same hardware primitives —
+`find_cooling_device`, `_read_int_file`/`_write_int_file`, and the pwm/level
+write sequence exist in both trees.
+
+**Why it keeps biting.** Every defect found on 2026-09-30 lived in that seam:
+
+| Defect | Where the seam caused it |
+|---|---|
+| Applied profiles reverted after ~30 s | `cmd_apply` wrote `~/.config/fan_control/desired.json`; the enforcer reads `/etc/...` (`intent.py` calls the home path a read-only legacy fallback that "nothing writes any more") |
+| `fanctl status` named a file not in force | it reported the legacy path while the system path was in force |
+| The CPU fan was silently switched off | duplicated write-order logic in two trees; `fan_enforcer.py` believed "off-fans last" preserved the CPU duty, `hardware.py` believed the same, and both were wrong (ISS-010) |
+| Drift between repo and live copy | the enforcer is vendored and installed by hand; nothing checks the two match |
+
+**Potential fix.** Make the enforcer a mode of the package rather than a
+standalone script: one `fan_control.enforce` module owning hwmon discovery, the
+level/duty write path, and the intent read, imported by both the service and
+`fanctl`. Then:
+
+1. Delete the vendored copy; run the service from the checkout
+   (`ExecStart=/home/user/fan_control/.venv/bin/fan-control --enforce`) so there
+   is no second artefact to keep in sync.
+2. Have `fanctl`/GUI/TUI mutate **through** that one implementation, so a write
+   and the enforcement of it cannot diverge.
+3. Delete the duplicated primitives in `hardware.py`, keeping one tested
+   implementation of the EC write path.
+4. Add a gate that asserts the running service's source is the checkout (or
+   ships a hash), so "installed but stale" fails CI instead of production.
+
+**Ordering.** Do not start until ISS-010's posture is settled and the GPU fan is
+replaced; the merge touches the thermal safety path, and it should not be done
+against a machine whose cooling is degraded. This is a change to a
+consequential component, so it wants the staged pipeline (spec, tests first, a
+rollback, and a deliberate cutover), not a quick refactor.
+
+**related:** ISS-010, CHG-006
+
+## ISS-012 — scientific workflow: sensor observability, reproducible thermal experiments, and where modelling actually earns its place
+
+- **status:** `open`
+- **severity:** `medium`
+- **date:** 2026-09-30
+- **tags:** data-collection, observability, experiment-design, modelling, reproducibility
+
+**Intent.** The operator wants this problem set worked as a scientific
+programme: online/adaptive model training, sensor data collection,
+simulation, experiment design, reproducibility. Recorded here so the intent
+survives the session, **together with an honest split of which parts carry
+their weight and which do not** — the modelling is valuable for the *thermal*
+problem and worthless for the *register* problem, and conflating them is how
+this project ends up with a model fit to a broken sensor.
+
+### What is worth building
+
+1. **Observability / data collection (do first — everything else needs it).**
+   A sampler writing one row per tick to a queryable store: EC level
+   (`cooling_device{23,24}/cur_state`), `pwm1`/`pwm3`, `fan1_input`/`fan3_input`,
+   package + per-core temps, GPU temp/util/power via `nvidia-smi`, disk temp,
+   load average, `package_throttle_count`/`core_throttle_count` deltas, guard
+   level from `/tmp/thermal_guard_state.json`, and the intent in force. The
+   throttle counters already hold **2753 package / 474 core events** with
+   timestamps in `/tmp/thermal_guard.log` — a real, if unlabelled, dataset that
+   is being overwritten by tmpfs.
+2. **Reproducible thermal-response sweep.** A scripted experiment: for each
+   level 0/1/2 × a fixed synthetic load, record steady-state temps, settle time,
+   and observed RPM, N repetitions with recorded seed and ambient conditions,
+   writing a dataset plus a run manifest. This turns "the fan is loud" into
+   `level → (temp, settle, rpm, noise)` with error bars — the input for any
+   adaptive curve, and the honest replacement for eyeballing `sensors`.
+3. **Throttle-onset prediction (genuine ML).** Given the event series, predict
+   onset ~30 s ahead from load, temp trajectory and level. The payoff is
+   capping *before* the 100 °C hit rather than after; the guard currently
+   reacts at 90/95/97/99 °C and the machine has been pinned at 100 °C roughly
+   20 times in an hour.
+4. **Grind / bearing-health classification (genuine ML, highest value).** A
+   failing bearing is real signal. `grind_detect.py` currently degrades to an
+   RPM-only score because its mic path returns `rms=0 crest=0` (ISS-006), so
+   the first task is fixing audio capture, then classifying bearing health from
+   the vibration spectrum rather than a threshold. This is where an online
+   classifier genuinely beats a rule, and it is the thing that would tell you
+   the fan needs replacing before it fails on a hot day.
+
+### What is not worth building (and why)
+
+- **The shared-register constraint is not learnable.** Verified three ways on
+  2026-09-30: one EC register behind two `cooling_device*` views; `pwm3` writes
+  move the shared level and therefore both fans; a pwm-only path returns EIO.
+  It is a one-bit fact, provable with two `echo`s. A model cannot represent
+  "these two bits are the same bit" — it would need unbounded samples to
+  converge on what one probe settles, and would happily do the wrong thing on
+  unseen input.
+- **Do not fit the fan tachometers.** `fan1_input` has reported 7100–7300 rpm
+  against a stated `max` of 3900, and `fan3_input` 4800 against a 3500. Those
+  sensors are broken; a model trained on them learns confident nonsense, and in
+  a cooling system that is the worst possible failure mode. Treat RPM as
+  *unreliable* and use EC level + temperature response as ground truth, with
+  tachometer readings kept only as a feature to *detect* the broken sensor.
+- **A simulation of the EC is low value.** The hardware is one register and two
+  fans; the interesting dynamics are thermal, and those are better measured on
+  the real machine than approximated. Simulate only if the sweep shows response
+  the physical model cannot explain.
+
+### Reproducibility requirements (non-negotiable, per the operator)
+
+- Every experiment writes a manifest: git/fossil commit, machine model, kernel,
+  ambient temp, sensor source paths, load generator, seed, and full command
+  line. No run without a manifest is a result.
+- Fixed synthetic load, not "whatever was running". Load is the dominant
+  variable and it is currently uncontrolled — the 100 °C events tonight
+  included my own probe loops.
+- Raw samples are immutable; derived datasets are regenerated from them, never
+  hand-edited.
+- Destructive or thermal-stressing runs (level 0, sustained load) are opt-in
+  with an explicit ceiling, and abort automatically on a temperature bound
+  rather than relying on the operator noticing.
+
+### First step
+
+Item 1 (the collector), because 2–4 are all downstream of it and the throttle
+log is currently living in `/tmp` where a reboot erases the only real dataset
+on this machine.
