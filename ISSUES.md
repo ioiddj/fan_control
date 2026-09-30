@@ -405,3 +405,44 @@ this project ends up with a model fit to a broken sensor.
 Item 1 (the collector), because 2–4 are all downstream of it and the throttle
 log is currently living in `/tmp` where a reboot erases the only real dataset
 on this machine.
+
+### 011a — the enforcer must not override the control surface (operator's words: "a major design flaw")
+
+- **status:** `open` · **severity:** `high` · **date:** 2026-09-30
+- **tags:** architecture, authority, control-loop
+
+**The flaw.** `fan_enforcer.py` was given two jobs that look alike and are not:
+fighting the EC (legitimate — that is what makes a "hard off" stick), and
+overriding the operator's own writes (not legitimate). Because both live in the
+same 1.5 s loop with the same authority, the operator cannot win. Observed on
+2026-09-30: a manual EC restore to level 2 was reverted to level 0 within 1.5 s
+and could only be made to stick by stopping the service outright. The operator
+has no way to act on the machine in front of them.
+
+Worse, the loop makes the refusal *invisible*: it looks like success, because
+the write is accepted and then silently undone.
+
+**Consequences beyond the machine.** A control loop that cannot be overridden by
+the operator is not a control loop, it is a fight it wins by cadence. It makes
+`fanctl`/GUI/TUI decorative: they can render a state the hardware will not hold.
+
+**Potential fix.**
+1. Separate the two authorities explicitly. The enforcer reconciles the EC to
+   *intent*; it must never reconcile intent itself. Intent changes are the
+   control surface's job, and they are durable because they go through
+   `intent.save()`.
+2. Make a same-process override cheap and honest: a control-surface write stamps
+   intent with a monotonic generation, and the enforcer treats a newer
+   generation as authoritative rather than re-deriving it. No polling fight.
+3. Fail loudly, not silently. If the EC disagrees with intent for more than N
+   ticks, log the divergence with both values. The silent-revert failure mode is
+   the one that cost hours tonight.
+4. While ISS-011 is open, at minimum document that `systemctl stop fan-enforcer`
+   is the operator's escape hatch, and that the service must not be the only
+   way to change cooling.
+
+**Verify.** An integration test: write intent from one process, assert the
+enforcer tick does not revert it, and assert a deliberate EC override *is*
+corrected. Both directions, so neither authority is silently dropped.
+
+**related:** ISS-010, ISS-011
