@@ -19,6 +19,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from enum import Enum
@@ -60,6 +61,10 @@ class Source:
     path: str | None = None
     derived: bool = False
     doc: str = ""
+    #: External binary this source needs. Checked at manifest time so a source
+    #: that can never return a value (e.g. `iw` not installed) is declared
+    #: unavailable rather than silently producing empty cells forever.
+    tool: str | None = None
 
     @property
     def glyph(self) -> str:
@@ -185,7 +190,7 @@ def build_registry() -> dict[str, Source]:
     add(Source("load1", Kind.LOAD, "1min", Tier.LIGHT, 0.2, None, doc="os.getloadavg"))
     # Acoustic: PCM captured then reduced to scalars; PCM never written.
     add(Source("rms", Kind.ACOUSTIC, "unitless", Tier.LIGHT, 0.5, None,
-               doc="broadband RMS over 0.5 s @16kHz"))
+               doc="broadband RMS over 0.5 s @16kHz", tool="arecord"))
     add(Source("crest", Kind.ACOUSTIC, "unitless", Tier.LIGHT, 0.5, None,
                doc="peak/rms; high values indicate transients"))
     add(Source("b1_2k", Kind.ACOUSTIC, "unitless", Tier.LIGHT, 0.5, None,
@@ -200,10 +205,14 @@ def build_registry() -> dict[str, Source]:
         add(Source("wifi_c", Kind.TEMP, "degC", Tier.LIGHT, 1.0,
                    f"{iwl}/temp1_input" if iwl else None,
                    doc="wifi radio die temp (may be absent)"))
-    add(Source("gpu_util", Kind.UTIL, "%", Tier.MEDIUM, 0.5, None, doc="nvidia-smi"))
-    add(Source("gpu_power_w", Kind.POWER, "W", Tier.MEDIUM, 0.5, None, doc="nvidia-smi"))
-    add(Source("gpu_clock_mhz", Kind.CLOCK, "MHz", Tier.MEDIUM, 0.5, None, doc="nvidia-smi"))
-    add(Source("gpu_c", Kind.TEMP, "degC", Tier.MEDIUM, 0.5, None, doc="nvidia-smi"))
+    add(Source("gpu_util", Kind.UTIL, "%", Tier.MEDIUM, 0.5, None, doc="nvidia-smi",
+               tool="nvidia-smi"))
+    add(Source("gpu_power_w", Kind.POWER, "W", Tier.MEDIUM, 0.5, None, doc="nvidia-smi",
+               tool="nvidia-smi"))
+    add(Source("gpu_clock_mhz", Kind.CLOCK, "MHz", Tier.MEDIUM, 0.5, None, doc="nvidia-smi",
+               tool="nvidia-smi"))
+    add(Source("gpu_c", Kind.TEMP, "degC", Tier.MEDIUM, 0.5, None, doc="nvidia-smi",
+               tool="nvidia-smi"))
     add(Source("uptime_s", Kind.COUNT, "s", Tier.MEDIUM, 1.0, "/proc/uptime",
                doc="system uptime; used to detect reboot boundaries in a long run"))
     add(Source("proc_cpu_total", Kind.LOAD, "cpu-s", Tier.MEDIUM, 1.0, "/proc/stat",
@@ -216,13 +225,14 @@ def build_registry() -> dict[str, Source]:
 
     # ── tier: full ─────────────────────────────────────────────────────────
     add(Source("camera_present", Kind.PRESENCE, "bool", Tier.FULL, 0.2, None,
-               doc="1 if a frame was captured this tick (NO frame stored in the row)"))
+               doc="1 if a frame was captured this tick (NO frame stored in the row)",
+               tool="ffmpeg"))
     add(Source("ambient_lux", Kind.RATIO, "unitless", Tier.FULL, 0.2, None,
-               doc="frame mean intensity, if camera available"))
+               doc="frame mean intensity, if camera available", tool="ffmpeg"))
     add(Source("wifi_link_up", Kind.PRESENCE, "bool", Tier.FULL, 1.0, None,
-               doc="link state only — no SSID, no MAC"))
+               doc="link state only — no SSID, no MAC", tool="iw"))
     add(Source("bt_present", Kind.PRESENCE, "bool", Tier.FULL, 1.0, None,
-               doc="adapter presence only — no device identifiers"))
+               doc="adapter presence only — no device identifiers", tool="bluetoothctl"))
 
     return s
 
@@ -267,6 +277,9 @@ def manifest_fields(tier: Tier) -> dict[str, object]:
         ],
         "columns": columns_for(tier),
         "absent_paths": sorted({s.path for s in srcs if s.path and not Path(s.path).exists()}),
+        # Sources needing a binary that is not installed. Without this a column
+        # that can never return a value is indistinguishable from a working one.
+        "absent_tools": sorted({s.tool for s in srcs if s.tool and not shutil.which(s.tool)}),
         "shared_ec_level": True,
         "tachometer_caveat": "fan1/fan3 have reported above-declared-max values; flagged, not cleaned",
     }

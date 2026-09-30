@@ -12,14 +12,32 @@ methodology, the row quality, the splits, and the cleaning.
 
 ## Quick start
 
+This project uses **fossil**, not git.
+
 ```bash
-git clone <this repo> && cd fan_control
+# clone (fossil):
+fossil clone https://<host>/fan_control /tmp/fan_control && cd /tmp/fan_control
+# …or, from a checkout you already have:
+cd /path/to/fan_control
+
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 
 # light tier: temperatures, fan RPM + EC level, throttle counters, load, acoustics
 DATA_COLLECT_CONSENT=1 .venv/bin/python -m data_collect.runner \
     --tier light --i-have-permission --interval 5 --duration 3600 --label myrun
 ```
+
+Verify the install before trusting a long run — it takes a second and catches a
+broken environment immediately:
+
+```bash
+.venv/bin/python -m data_collect.runner --tier light          # must REFUSE (no consent)
+DATA_COLLECT_CONSENT=1 .venv/bin/python -m data_collect.runner \
+    --tier light --i-have-permission --count 3 --label sanity
+```
+
+The first command **must print a refusal**. If it collects instead, something is
+wrong with the gate and you should stop.
 
 Output lands in `data/collect_<UTC>_<tier>_<label>/`:
 
@@ -69,6 +87,11 @@ Rules that are enforced rather than documented:
 
 - **Absent is not zero.** An unreadable sensor yields an empty cell, so
   "offline" stays distinguishable from "reading is zero".
+- **Unavailable sources are declared, not hidden.** If a source needs a binary
+  that isn't installed (e.g. `iw` for wifi), the manifest lists it under
+  `absent_tools`; missing paths appear under `absent_paths`. A column that can
+  never return a value is therefore visible in the provenance record rather
+  than looking like a working sensor.
 - **Temperatures are degrees C.** hwmon reports millidegrees; the reader
   converts. A raw `50000` in a column declared `degC` is a bug, not a reading.
 - **The fan tachometers on this machine are unreliable** — `fan1_input` has

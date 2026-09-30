@@ -50,7 +50,6 @@ const CATEGORY_GLYPH = {
 const TIERS = ["light", "medium", "full"];
 
 function latestStatusDir() {
-    const f = GLib.file_get_contents; // not used; explicit dir scan instead
     let best = null, bestMtime = 0;
     let dirs = [];
     try {
@@ -239,7 +238,10 @@ DataCollectApplet.prototype = {
         }
         add("Show consent + methodology", true);
         this.menu.connect("activate::show-consent", () => {
-            Gtk = imports.gi.Gtk;
+            // Declare locally: assigning without `const` creates an implicit
+            // global, which throws under the strict mode Cinnamon loads applets
+            // with and would break this menu item silently.
+            const Gtk = imports.gi.Gtk;
             const w = new Gtk.MessageWindow({
                 type: Gtk.MessageType.INFO,
                 buttons: Gtk.ButtonsType.CLOSE,

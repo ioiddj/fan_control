@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import json
+import types
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,47 @@ def test_manifest_lists_absent_paths():
     assert "absent_paths" in m
     assert m["shared_ec_level"] is True
     assert "tachometer_caveat" in m
+
+
+def test_manifest_lists_absent_tools(monkeypatch: pytest.MonkeyPatch):
+    """A source needing a missing binary must be declared dead.
+
+    Without this, a column that can never return a value (wifi on a host with
+    no `iw`) is indistinguishable from a working one, and a reviewer reading
+    the manifest would assume it had data.
+    """
+    import shutil as _sh
+
+    from data_collect import sources as S
+    real = _sh.which
+
+    def fake_which(cmd: str) -> str | None:
+        return None if cmd == "iw" else real(cmd)
+
+    monkeypatch.setattr(S, "shutil", types.SimpleNamespace(which=fake_which, rmtree=_sh.rmtree))
+    m: dict[str, object] = S.manifest_fields(Tier.FULL)
+    absent = m["absent_tools"]
+    assert isinstance(absent, list)
+    assert "iw" in absent
+
+
+def test_tool_backed_sources_declare_their_tool():
+    """Every subprocess-backed source must name the binary it needs."""
+    from data_collect import sources as S
+    for name, s in S.SOURCES.items():
+        if name.startswith("gpu_"):
+            assert s.tool == "nvidia-smi", f"{name} does not declare nvidia-smi"
+        if name in ("camera_present", "ambient_lux"):
+            assert s.tool == "ffmpeg", f"{name} does not declare ffmpeg"
+        if name == "wifi_link_up":
+            assert s.tool == "iw"
+        if name == "bt_present":
+            assert s.tool == "bluetoothctl"
+        if name == "rms":
+            assert s.tool == "arecord"
+    # and those tools must actually be declared present or absent, never assumed
+    m2: dict[str, object] = S.manifest_fields(Tier.FULL)
+    assert isinstance(m2["absent_tools"], list)
 
 
 # ── readers ─────────────────────────────────────────────────────────────────
