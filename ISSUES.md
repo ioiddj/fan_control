@@ -547,3 +547,39 @@ its n and its outlier sensitivity stated. This is the same failure mode as
 fan was quiet throughout. These runs establish the *quiet baseline* and the
 capture methodology, nothing about degradation. Positive examples require either
 catching a real grind or the simulation path.
+
+### 012c — publish datasets to Drive/Colab for third-party reproduction (operator's intent)
+
+- **status:** `open` · **severity:** `low` · **date:** 2026-09-30
+- **tags:** publishing, reproduction, gdrive, colab, third-party
+
+**Intent.** After a multi-day run accumulates a real dataset, publish it so
+other people can do the science on it and attempt to reproduce our results.
+Operator named Google Drive as the vehicle and has previously used pandas /
+scipy / numpy / Jupyter locally, plus Colab TPU for Stable Diffusion 1.4
+training. Not yet actioned — recorded so the intent survives the session.
+
+**Decisions deliberately left open** (need operator input, not defaults):
+- **Where the dataset lands.** Drive vs a real git host (the mirror from CHG-009)
+  vs an object store. Note Drive is *not* a good fit for versioned data: it
+  makes "which version was this?" unanswerable, which is exactly the question
+  the manifest exists to answer.
+- **Privacy tier of what ships.** This is the real question, and it is not
+  symmetric. A `light`-tier dataset is temperatures, fan RPM, EC level,
+  throttle counters, load and scalar acoustic features — no camera, no audio
+  PCM, no identifiers. `full` adds camera-derived covariates, and even with no
+  frames retained those are derived from images of a person's space. **Default
+  to publishing `light` only.** Publishing `full` is a separate, explicit
+  decision, per CONSENT.md §2, and should be re-read before it is made.
+- **Whether to publish at all.** A dataset about one machine's failing fan is
+  interesting but low-impact; the *methodology* (consent gate, provenance
+  manifest, declared splits) is the part worth circulating. Consider publishing
+  the tooling and a redacted sample ahead of the raw series.
+
+**What a published dataset must carry** (all already produced, per CHG-008):
+`manifest.json` (commit, kernel, machine, tier, consent flags, full source list
+with units, absent paths and absent tools), `rows.csv` with the declared header,
+and the `CONSENT.md` + `README.md` methodology. A dataset without the manifest
+is not analysable — `validate_dataset()` refuses it, and so should any consumer.
+
+**related:** ISS-012, CHG-008, CHG-009
