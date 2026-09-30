@@ -1,0 +1,27 @@
+/* Magi-flavoured: hard 1px boxes, no gray solid fills, no radius. Meaning is
+   carried by shape first; colour only reinforces it. */
+
+.collect-banner {
+    padding: 2px 4px;
+    spacing: 2px;
+    border: 1px solid #e0a030;
+    background-color: rgba(0, 0, 0, 0.82);
+}
+
+.collect-banner-label {
+    font-weight: bold;
+    color: #ffb020;
+}
+
+.collect-banner-sub {
+    color: #c8c8c8;
+    font-size: 8pt;
+}
+
+.collect-stripes {
+    spacing: 2px;
+    height: 4px;
+}
+
+.collect-stripe-a { background-color: #ffb020; }
+.collect-stripe-b { background-color: #2a2a2a; }

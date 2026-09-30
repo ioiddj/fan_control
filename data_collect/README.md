@@ -1,0 +1,175 @@
+# data_collect — tiered sensor collection for the fan degradation study
+
+Clonable, documented, reviewable. Anyone can run collection for a few hours or
+days, produce a dataset with full provenance, and let others evaluate the
+methodology, the row quality, the splits, and the cleaning.
+
+> **Read [`CONSENT.md`](CONSENT.md) before running this on any machine.**
+> The consent gate is enforced in code, not just documented. Do not run this on
+> a computer you do not own or have explicit permission to instrument.
+
+---
+
+## Quick start
+
+```bash
+git clone <this repo> && cd fan_control
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+
+# light tier: temperatures, fan RPM + EC level, throttle counters, load, acoustics
+DATA_COLLECT_CONSENT=1 .venv/bin/python -m data_collect.runner \
+    --tier light --i-have-permission --interval 5 --duration 3600 --label myrun
+```
+
+Output lands in `data/collect_<UTC>_<tier>_<label>/`:
+
+| File | Purpose |
+|------|---------|
+| `rows.csv` | one row per tick, header = the declared schema |
+| `manifest.json` | provenance: commit, kernel, machine, tier, consent, full source list with units |
+| `status.json` | live status; the Cinnamon applet polls this |
+
+A run without a `manifest.json` is **not analysable** — `validate_dataset()`
+refuses it, and you should refuse it too.
+
+---
+
+## Tiers
+
+Tiers are cumulative. Choose the least one that answers your question.
+
+| Tier | Adds | Approx cost |
+|------|------|-------------|
+| `light` | CPU/GPU/NVMe temps, per-core, fan RPM + pwm + EC level, throttle counters, load, **acoustic features** | ~0.5 s audio per tick |
+| `medium` | `nvidia-smi` (util/power/clock/temp), cumulative CPU jiffies, memory available, disk read sectors, uptime | +1 subprocess |
+| `full` | **camera frame capture**, wifi link state, bluetooth adapter presence | +1 subprocess, activates `/dev/video0` |
+
+`full` requires `--camera-ok` **in addition to** the general permission flags.
+No environment variable unlocks it.
+
+The acoustic signal — the actual subject of the study — is fully captured by
+`light`. If you are unsure, use `light` or `medium`.
+
+---
+
+## Row schema and semantics
+
+Every source declares its **kind, unit, tier, and rate in code**
+(`sources.py`), and the same declaration produces the CSV header, the manifest,
+and the docs. There is no plugin path, so a source that is not declared cannot
+run.
+
+Columns are prefixed with provenance:
+
+```
+ts_utc, tier, run_id, tick, elapsed_s, <source columns...>
+```
+
+Rules that are enforced rather than documented:
+
+- **Absent is not zero.** An unreadable sensor yields an empty cell, so
+  "offline" stays distinguishable from "reading is zero".
+- **Temperatures are degrees C.** hwmon reports millidegrees; the reader
+  converts. A raw `50000` in a column declared `degC` is a bug, not a reading.
+- **The fan tachometers on this machine are unreliable** — `fan1_input` has
+  reported 7100 rpm against its own declared 3900 max. Those rows carry
+  `rpm_fault=1`. Do not clean the flag away.
+- **The EC cooling level is shared** between the two fans (`lvl1` == `lvl3`).
+  This is a hardware fact, not a bug; the manifest records it.
+- **Acoustic PCM is never written.** Audio is reduced to scalar features at
+  capture time and the buffer is dropped.
+
+### Known artifact you must handle
+
+`arecord` produces a **first-capture warm-up artifact**: crest factor ≈ 12
+against a steady ≈ 1.95, at index 0 of any run. Confirmed by capturing
+back-to-back with no idle gap — the anomaly stayed at index 0, so it is the
+instrument, not the fan (see `ISSUES.md` 012b).
+
+**Drop the first sample after any capture gap** before analysis. A collector
+that does not do this will produce a false precursor on its first row.
+
+---
+
+## Splits, cleaning, and imputation (declared up front)
+
+Declared **before** results are seen, so reported accuracy is not a function of
+which rows you happened to test on.
+
+- **Unit of split: run, not row.** Rows within a run are highly autocorrelated
+  (fan speed barely moves between adjacent ticks). A random row-level split
+  leaks the same acoustic state into train and test and inflates accuracy.
+  Split by `run_id`, and for a multi-day study hold out entire *days*.
+- **Time-based, not random.** For a degradation study the only honest
+  evaluation is forward-in-time: train on days 1..k, test on day k+1, and
+  report the gap between them. A random split measures nothing about the
+  question ("will it grind tomorrow?").
+- **Cleaning, in order:**
+  1. Drop the first sample after any capture gap (the `arecord` artifact).
+  2. Drop rows where `audio_ok` is false — a silent mic is not a quiet fan.
+  3. Keep `rpm_fault=1` rows but **exclude them from any feature derived from
+     fan speed**; the tachometer value is not trustworthy even when flagged.
+  4. Do not drop spikes. Spikes are the signal.
+- **Imputation, declared per column.** The default is **no imputation**: empty
+  cells stay empty and the pipeline learns to handle missingness. If you do
+  impute, add an `*_imputed` companion column so a reviewer can see which
+  values were guessed. Never impute an acoustic feature across a gap.
+- **Normalisation.** Fan speed is a nuisance variable: a quieter fan is quieter
+  for uninteresting reasons. Normalise acoustic features by fan speed *or*
+  restrict comparisons to rows within a narrow rpm band, and say which.
+
+---
+
+## The Mint/Cinnamon applet
+
+`data_collect/assets/cinnamon/data-collect@local/` — a Cinnamon applet that
+shows when collection is live, its tier, and its sources.
+
+It is a **safety feature first**: if a run is at the `full` tier it can
+activate the camera, and a person in the room should be able to see that.
+
+GST compliance, i.e. everything means something:
+
+- **Glyph shape = data category** (🌡 thermal, ✳ fan speed, `)))` acoustic, ⚡
+  electrical, ◉ presence). Learn the vocabulary once.
+- **Animation period = the collection interval**, read from `status.json`. The
+  hazard stripes complete one sweep per sample taken, so the pulse is literally
+  the sampling cadence — a real number, not a taste value.
+- **Banner text is customisable** (set `custom-warning` in applet settings, e.g.
+  `WARNING: SCIENCE!`). Defaults to `COLLECTING`, or `WARNING: SCIENCE!` at
+  the `full` tier.
+- **The applet reads `status.json` only, never `rows.csv`** — so displaying
+  state cannot become a way to read collected data.
+
+Install: copy the directory into `~/.local/share/cinnamon/applets/`, then add
+"Data Collect" from Cinnamon's applet list.
+
+---
+
+## Ethical posture
+
+Read `CONSENT.md`. The short version:
+
+- **Never run this on a machine you do not own or have explicit permission to
+  instrument.** The `full` tier can photograph someone.
+- **No network transmission of any kind.** No source opens a socket.
+- **No secrets, no file contents, no command lines, no SSIDs, no MAC addresses,
+  no device identifiers.**
+- **Share the manifest with any dataset you share.** An unattributed dataset is
+  not publishable.
+
+---
+
+## Honest limitations
+
+State these in any writeup; they are not caveats to hide but facts about what
+this data can support:
+
+- **One machine, one bearing.** This is a case study, not a population.
+- **Positive labels are structurally scarce.** You cannot make a fan fail on
+  demand, so grinding examples are rare and irregularly spaced. A model trained
+  mostly on quiet data has, in the literal sense, detected nothing.
+- **The tachometers are faulty**, so any feature keyed on measured fan speed
+  inherits that fault.
+- **Temperature is a coarse covariate** for bearing health; the acoustic channel
+  is the one carrying the real signal.

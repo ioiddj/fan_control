@@ -145,3 +145,54 @@
   tick, so keep `--interval` above a couple of seconds to avoid feeding back
   into the noise being measured.
 - **related:** ISS-012
+
+## CHG-008 — data_collect: tiered, consent-gated, provenance-carrying collection
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** feat(data_collect) — clonable collection method + Mint applet + declared methodology
+- **how:** `data_collect/` (consent.py, sources.py, readers.py, runner.py,
+  CONSENT.md, README.md, Cinnamon applet under `assets/cinnamon/`).
+  - **Consent enforced in code.** Collection needs `--tier`, `--i-have-permission`
+    AND `DATA_COLLECT_CONSENT=1`; tier `full` additionally needs `--camera-ok`,
+    which no env var can supply. Refusal prints exactly what the tier would
+    collect, so the refusal is informative. No `--yes`/`--force` exists.
+  - **Tiers** light/medium/full, cumulative, from a closed registry — a source
+    that is not declared cannot run. Each source declares kind, unit, tier and
+    sample rate in code, and that single declaration produces the CSV header,
+    the manifest and the docs, so they cannot drift.
+  - **Provenance is mandatory.** Every run writes `manifest.json` (commit,
+    kernel, machine, tier, consent, source list with units, absent paths) before
+    the first row. `validate_dataset()` refuses a dataset without one, or with a
+    header that disagrees with the manifest.
+  - **Row semantics enforced**: absent is empty, never zero; hwmon millidegrees
+    are converted to degC; the faulty fan tachometers are flagged `rpm_fault=1`
+    rather than cleaned; the shared EC level is declared, not hidden.
+  - **Acoustic features delegate to the validated implementation** in
+    `grind_detect` after a divergent reimplementation disagreed by 4 orders of
+    magnitude in RMS (double Goertzel normalisation). PCM is never written.
+  - **Mint applet** shows collection state, tier, source count and cadence. Its
+    hazard-stripe animation period is the real sample interval from
+    `status.json`, so the pulse is the sampling rate rather than a taste value;
+    glyph shape encodes data category; banner text is customisable. It reads
+    `status.json` only, never `rows.csv`.
+  - **Methodology declared in README before results**: split by `run_id` and
+    forward-in-time (never random rows — adjacent ticks are autocorrelated),
+    drop the first sample after a capture gap (the `arecord` warm-up artifact,
+    ISS-012b), drop rows with `audio_ok=0`, keep `rpm_fault` rows but exclude
+    them from speed-derived features, do not impute by default.
+- **reverse:** `rm -rf data_collect/ tests/test_data_collect.py`; nothing else
+  imports it. Consent gate and applet are additive and touch no cooling state.
+- **verify:** `.venv/bin/python -m pytest tests/test_data_collect.py` (23 tests:
+  every consent refusal path, including that no env var unlocks the camera;
+  absent-is-not-zero; millidegree conversion; declared units; glyph/category per
+  source; dataset gate for missing manifest, header mismatch and unknown schema
+  version). `./scripts/check.sh` all 6 gates green (217 tests). End-to-end run
+  produces rows + manifest and `validate_dataset()` accepts it.
+- **side_effects:** none on the machine — read-only, no sockets, no
+  acknowledgement frames. Tier `full` activates `/dev/video0`; that is the one
+  capability that touches hardware beyond reading, and it is separately gated.
+  `nvidia-smi` and `arecord` are spawned per tick (fixed argv, no shell).
+- **related:** ISS-012, ISS-012b

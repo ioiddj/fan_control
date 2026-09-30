@@ -1,0 +1,11 @@
+{
+  "layout": {
+    "type": "layout",
+    "x": 0
+  },
+  "custom-warning": {
+    "type": "entry",
+    "default": "",
+    "description": "Custom banner text while collecting (e.g. 'WARNING: SCIENCE!'). Empty = 'COLLECTING'."
+  }
+}
