@@ -39,7 +39,11 @@ fail() { printf '    \033[31mFAIL\033[0m %s\n' "$1"; exit 1; }
 # ── tests: headless suite, then GUI suite on a private Xvfb ─────────────────
 step "pytest (headless suite, no display)"
 if [ -x "$VENV/bin/pytest" ]; then
-  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m "not gui" || fail "pytest (headless)"
+  # --ignore the analysis suite: it needs numpy/scipy/pandas, which live in
+  # .venv-sci (the system scipy is numpy-1.x-compiled and cannot run against
+  # numpy 2.x). It is run separately above, with its own interpreter.
+  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m "not gui" \
+    --ignore="$REPO/tests/test_fanlab.py" || fail "pytest (headless)"
   ok "pytest (headless)"
 else
   fail "no pytest at $VENV/bin/pytest - see the header of this script"
@@ -47,10 +51,40 @@ fi
 
 step "pytest (GUI suite, private Xvfb)"
 if command -v Xvfb >/dev/null 2>&1; then
-  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m gui || fail "pytest (gui)"
+  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m gui \
+    --ignore="$REPO/tests/test_fanlab.py" || fail "pytest (gui)"
   ok "pytest (gui)"
 else
   printf '    \033[33mskip\033[0m GUI suite (install xvfb)\n'
+fi
+
+# ── analysis stack, in its own venv ─────────────────────────────────────────
+# The scientific dependencies live in a SEPARATE venv on purpose. The system
+# scipy 1.11.4 is compiled against numpy 1.x and cannot run against the
+# installed numpy 2.5.3, so analysis code must not share the GUI venv (or the
+# system interpreter). If this venv is absent the analysis tests are SKIPPED
+# with a visible reason rather than silently passing.
+SCIVENV="$REPO/.venv-sci"
+step "pytest (analysis stack, .venv-sci)"
+if [ -x "$SCIVENV/bin/pytest" ]; then
+  "$SCIVENV/bin/pytest" tests/test_fanlab.py -q || fail "analysis pytest"
+  ok "pytest (analysis)"
+else
+  printf '    \033[33mskip\033[0m analysis tests (%s absent; see analysis/README.md)\n' "$SCIVENV"
+fi
+
+# The notebook must execute, not merely parse. A notebook that has never run is
+# not a result, and its claims are exactly the thing that goes stale silently.
+step "notebook executes (analysis/fan_study.ipynb)"
+if [ -x "$SCIVENV/bin/python" ] && "$SCIVENV/bin/python" -c "import nbclient" 2>/dev/null; then
+  if "$SCIVENV/bin/python" scripts/run_notebook.py analysis/fan_study.ipynb "$REPO" \
+       >/dev/null 2>&1; then
+    ok "notebook"
+  else
+    fail "notebook did not execute cleanly"
+  fi
+else
+  printf '    \033[33mskip\033[0m notebook (nbclient absent in %s)\n' "$SCIVENV"
 fi
 
 # ── lint, whole package ──────────────────────────────────────────────────────

@@ -224,3 +224,45 @@
   artifact; pushing it anywhere is opt-in via `--publish`/`PUBLISH_URL` and is
   never automatic.
 - **related:** ISS-011
+
+## CHG-010 — analysis stack: importable library + executed notebook, two bugs the run exposed
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** feat(analysis) — `fanlab.py` + `fan_study.ipynb` in a separate `.venv-sci`
+- **how:** `analysis/fanlab.py` holds the logic (provenance-gated loading,
+  capture-artifact removal, sensor-trust mask, speed normalisation,
+  bearing-defect frequencies, peak-ratio features, Spearman drift test, robust
+  outlier fraction) so it is testable; `analysis/fan_study.ipynb` walks through
+  it. The notebook **executes in `check.sh`**, because a notebook that has never
+  run is not a result.
+  - **The venv is separate and `numpy<2` is mandatory**: system scipy 1.11.4 is
+    compiled against numpy 1.x and cannot import against the installed numpy
+    2.5.3. So analysis tests run in `.venv-sci` and are `--ignore`d by the main
+    suite, rather than silently skipped or run on a broken interpreter.
+- **reverse:** `rm -rf analysis/ tests/test_fanlab.py .venv-sci`; the main suite
+  no longer references them. `scripts/run_notebook.py` is additive.
+- **verify:** 20 analysis tests plus a notebook-execution gate. Fault injection
+  on `outlier_fraction` turns the test red; restoring returns it green.
+  `./scripts/check.sh` 8 gates green (205 headless + 19 GUI + 20 analysis).
+- **side_effects:** none on the machine — analysis is read-only over collected
+  data. The notebook rewrites its own outputs when the gate runs it, so the
+  committed notebook always reflects a real execution.
+- **Bugs the notebook run exposed (both would have been false claims):**
+  1. A band-**energy** fraction does not localise a bearing tone. The notebook
+     claimed it "localises a known injected fault"; execution showed the
+     injected band at 0.141 vs an empty band at 0.263. Replaced with a
+     peak-to-median ratio (~34x separation) and narrowed the band from 40% to 5%
+     so BPFO and BPFI stop overlapping.
+  2. `outlier_fraction` used MAD, which collapses to 0 when >50% of samples are
+     identical — the normal case for a steady digital sensor — so its early
+     return hid the very transient it exists to catch. Now falls back to IQR,
+     then to "differs from median".
+- **Honest limitation recorded:** `rpm1` reads 7100 against a declared 3900 max
+  on every row of this dataset, so the sensor-trust mask yields 0 usable rows
+  and speed normalisation cannot run here. The notebook reports that rather than
+  implying the step was demonstrated. No grind labels exist yet; the dataset is
+  a quiet baseline and the notebook claims only methodology.
+- **related:** ISS-012, ISS-012b
