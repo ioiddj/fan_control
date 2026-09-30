@@ -114,3 +114,34 @@
   ~4100 rpm, GPU ~2900 rpm, package 55-59 °C idle. The GPU fan is never truly
   silent now, which is the cost of the CPU fan staying alive.
 - **related:** ISS-010
+
+## CHG-007 — sensor collector for the grind/thermal study (read-only, manifest-backed)
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** feat(collect) — one row per tick: EC level, pwm, both fans, temps, throttle delta, guard level, acoustics
+- **how:** `fan_control/collect.py`. Extends the existing `data/exp_*.csv` schema
+  (so older runs stay comparable) with `audio_ok`, `rms`, `crest`, band powers,
+  `spec_flat`, `rpm3_implausible`, `lvl_shared`, `gpu_util_pct`, `gpu_power_w`,
+  `guard_level`, `throttle_pkg_delta`, `note`. Every run writes a manifest
+  beside its CSV: fossil trunk, kernel, machine, ambient, and the schema.
+  Read-only by construction — it samples and writes files, never hwmon, the EC
+  level, or the intent store, so it is safe beside the live enforcer/guard.
+  Two correctness traps it encodes, both found the hard way tonight:
+  EC level `0` is a real and critical reading (an `or ""` idiom erased it, now
+  a pinned test), and tachometer values above a fan's own declared max are a
+  known sensor fault, flagged per-row rather than laundered as data.
+- **reverse:** delete `fan_control/collect.py` and `tests/test_collect.py`;
+  nothing else depends on them. Collected CSVs are append-only artifacts.
+- **verify:** `.venv/bin/python -m fan_control.collect --label baseline --count 5`
+  then read the CSV. `tests/test_collect.py` (10 tests) covers the schema
+  extension, the zero-level trap, implausible-RPM flagging, missing hwmon,
+  manifest contents, and real throttle deltas. Fault injection (reinstating the
+  `or ""` coercion) turns `test_zero_level_is_recorded_not_blanked` red;
+  restoring returns it green. `./scripts/check.sh` all 6 gates pass (194 tests).
+- **side_effects:** none on the machine — read-only. Captures 0.5 s of audio per
+  tick, so keep `--interval` above a couple of seconds to avoid feeding back
+  into the noise being measured.
+- **related:** ISS-012
