@@ -496,3 +496,51 @@ throttle counters remain the best available ground truth for "this machine was
 too hot" — that is a legitimate use, unlike the level→temp inference.
 
 **related:** ISS-012, CHG-007
+
+### 012b — first acoustic evidence from the live profile, and one methodological trap already caught
+
+- **status:** `open` · **severity:** `info` · **date:** 2026-09-30
+
+**Profile used for sampling.** CPU fan at level 2 / ~7100-7200 rpm, GPU fan at
+the floor / ~700 rpm (intent `pwm1=255, pwm3=0`, `off=false` for both). This is
+the differential state — see 012c for the correction on how it is expressed.
+
+**What the collector sees at a constant fan speed.** Two runs,
+`data/collect_20260930T081856Z_cpumax_gpufloor.csv` and
+`data/collect_20260930T081925Z_crestprobe.csv`:
+
+| t | rms | crest | rpm1 | rpm3 | pkg |
+|---|---|---|---|---|---|
+| 0 | 0.154 | **12.9** | 7200 | 700 | 74 °C |
+| 1 | 0.515 | 1.93 | 7100 | 700 | 59 °C |
+| 2–13 | 0.508–0.520 | 1.95–1.97 | 7100–7200 | 700 | 56–69 °C |
+
+So at *constant* RPM the broadband level moves 3.2x and crest factor moves 6x.
+Fan speed alone does not explain the acoustics; the content does.
+
+**Two candidate explanations, both still open.**
+1. **Transient event.** Crest ≈ 12 vs ≈ 1.95 for every other sample is a
+   click/pop signature — an intermittent contact, which is exactly what a
+   degrading bearing or a loose harness sounds like. If it recurs
+   irregularly, that is the precursor worth chasing.
+2. **Capture warm-up.** The dip is at index 0 of *both* runs, which smells like
+   an `arecord` start-up artifact. **Tested and not eliminated by sample count**:
+   all four captures returned exactly 32000 bytes / 16000 samples, so the first
+   buffer is not short. Still the simpler explanation until proven otherwise,
+   and it is cheap to settle — take N samples with no gap and see whether a
+   low-rms sample appears at a non-zero index.
+
+**Trap caught, worth keeping in the notes.** `r(pkg, rms) = -0.568` over 14
+samples looks like a real thermal/acoustic coupling. Excluding sample 0 — which
+is the outlier on *both* axes — gives `r = +0.011`. The entire "effect" was one
+point. With n=14 and one systematically-placed outlier (always index 0, always
+after a period of no capture) any correlation is an artifact of run structure,
+not physics. **Consequence for the study:** the collector should discard or
+flag the first sample after a capture gap, and every reported correlation needs
+its n and its outlier sensitivity stated. This is the same failure mode as
+012a (the guard log) in a different costume: structure mistaken for signal.
+
+**Not yet established.** No grinding label exists for any of these samples — the
+fan was quiet throughout. These runs establish the *quiet baseline* and the
+capture methodology, nothing about degradation. Positive examples require either
+catching a real grind or the simulation path.
