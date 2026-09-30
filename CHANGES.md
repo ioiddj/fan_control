@@ -84,3 +84,33 @@
 - **reverse:** delete new modules/schema/helper/tests/spec docs; restore prior `applet.js`; remove installed `settings-schema.json` + applet UUID from `enabled-applets`.
 - **verify:** `.venv/bin/pytest tests/` **77 passed**; flake8+mypy on new modules 0; `shellcheck -x scripts/thermal-guard-once` 0; live `python3 -m fan_control.panel_state --json` returns label/health/trend/fans; `scripts/thermal-guard-once` exit 0 **without password prompt** (`apply_ok` true, level applied); applet still in `gsettings enabled-applets`.
 - **side_effects:** Applet spawns collector every `refresh_secs` (default 3s, read-only sensors). Thermal-guard-once can change clock caps for one evaluation (same as service). Configure dialog available after Cinnamon reloads applet JS (panel restart may be required — ISS-007). GPU switch writes desired.json via existing helpers. Full icon-theme browser deferred (OOS).
+
+## CHG-006 — shared EC cooling level: "CPU on + GPU off" was turning the CPU fan off
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** fix(enforcer) — treat the dell_smm cooling level as one shared register
+- **how:** `resolve_intents()` added to `scripts/fan_enforcer.py`; it decides
+  before any write whether a mixed on+off intent is achievable. It is not — the
+  m15 R2 exposes one cooling register through two per-fan `cooling_device*`
+  views. A mixed request now drops the "off" want, keeps every fan that asked
+  for duty (seeding fan1 if absent) and logs the refusal each loop. The level is
+  written once per pass instead of per fan, so no later off-fan write can
+  clobber an on-fan. Explicit all-off is unchanged.
+- **reverse:** `fossil revert 7fefdd5d` then
+  `sudo install -m 0755 scripts/fan_enforcer.py /usr/local/lib/fan-control/` and
+  `sudo systemctl restart fan-enforcer`. Previous live copy is also saved as
+  `/usr/local/lib/fan-control/fan_enforcer.py.bak-<HHMMSS>`.
+- **verify:** `fanctl status` shows the EC level; or read
+  `/sys/class/thermal/cooling_device23/cur_state`. Write the old-fatal intent
+  (`1` pwm 255 + `3` off) and confirm fan1 stays at level 2 with
+  `shared EC cooling level cannot hold [3] off` in
+  `journalctl -u fan-enforcer`.
+- **side_effects:** the "Broken GPU Fan" profile can no longer hold the GPU fan
+  off on this hardware — it degrades to the shared level with both fans
+  running, and says so. Standing posture is level 1 (both pwm 128): CPU fan
+  ~4100 rpm, GPU ~2900 rpm, package 55-59 °C idle. The GPU fan is never truly
+  silent now, which is the cost of the CPU fan staying alive.
+- **related:** ISS-010
