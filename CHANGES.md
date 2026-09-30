@@ -196,3 +196,31 @@
   capability that touches hardware beyond reading, and it is separately gated.
   `nvidia-smi` and `arecord` are spawned per tick (fixed argv, no shell).
 - **related:** ISS-012, ISS-012b
+
+## CHG-009 — git mirror: fossil stays ours, git is offered to everyone else
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** feat(scripts) — `git-mirror.sh` exports the fossil history to a clonable git repo
+- **how:** `scripts/git-mirror.sh` runs `fossil git export <MIRROR>`, populates a
+  worktree, and reports the commit count. The mirror is written **outside** the
+  fossil checkout by construction: the script refuses a path inside the repo and
+  explains why. README now leads with `git clone` and documents the mirror as
+  the bridge for people who have never heard of fossil.
+- **Why outside:** a `.git` beside `.fslckout` is a dual-VCS tree. History then
+  splits silently between the two depending on which tool ran last — the exact
+  failure `vcs doctor` flags as `dual-vcs`.
+- **reverse:** `rm -rf <mirror>`; nothing in the working tree depends on it. The
+  script is additive.
+- **verify:** `tests/test_git_mirror.py` (5 tests): refuses an inside-the-repo
+  mirror, exports full history, commit count matches fossil exactly, and a
+  git-only user can `git clone` the result and find the collector plus
+  `CONSENT.md`. Fault injection (removing the dual-VCS guard) turns the refusal
+  test red; restoring returns it green. `./scripts/check.sh` all 6 gates green
+  (229 tests).
+- **side_effects:** none on the working tree. The mirror directory is a separate
+  artifact; pushing it anywhere is opt-in via `--publish`/`PUBLISH_URL` and is
+  never automatic.
+- **related:** ISS-011

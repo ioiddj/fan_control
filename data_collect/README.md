@@ -12,14 +12,31 @@ methodology, the row quality, the splits, and the cleaning.
 
 ## Quick start
 
-This project uses **fossil**, not git.
+**If you use git** (most of the scientific Python ecosystem does):
 
 ```bash
-# clone (fossil):
-fossil clone https://<host>/fan_control /tmp/fan_control && cd /tmp/fan_control
-# …or, from a checkout you already have:
-cd /path/to/fan_control
+git clone <this repo> && cd fan_control
+```
 
+**If you have the fossil checkout** — this project is developed under
+[fossil](https://fossil-scm.org/) because a single-file repository needs no
+daemon and no server. You do not need to learn fossil to use this code:
+`scripts/git-mirror.sh` exports the whole history into a plain git repository
+that anyone can clone normally.
+
+```bash
+./scripts/git-mirror.sh ~/fan_control.git     # git mirror, written outside the checkout
+git clone ~/fan_control.git                   # for everyone else
+```
+
+The mirror is deliberately kept *outside* the fossil checkout: a `.git`
+directory beside `.fslckout` is a dual-VCS tree, and history silently splits
+between the two depending on which tool you last ran. The script refuses to
+write it inside, and re-running it appends new commits incrementally.
+
+Either route gets you the same tree:
+
+```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 
 # light tier: temperatures, fan RPM + EC level, throttle counters, load, acoustics
@@ -31,7 +48,7 @@ Verify the install before trusting a long run — it takes a second and catches 
 broken environment immediately:
 
 ```bash
-.venv/bin/python -m data_collect.runner --tier light          # must REFUSE (no consent)
+.venv/bin/python -m data_collect.runner --tier light          # must REFUSE (exit 3)
 DATA_COLLECT_CONSENT=1 .venv/bin/python -m data_collect.runner \
     --tier light --i-have-permission --count 3 --label sanity
 ```
