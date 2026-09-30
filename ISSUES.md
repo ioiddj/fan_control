@@ -204,3 +204,71 @@ duty-to-rpm curve exists to back it.
 |----|------|
 | — | fanviz remains a separate untracked sibling until promoted into this repo |
 | — | Full icon-theme browser deferred (G2/G5 OOS) — curated iconfilechooser only |
+
+## ISS-010 — the EC cooling level is SHARED: "CPU on, GPU off" is not expressible, and the enforcer silently turns the CPU fan off
+
+- **status:** `open` (workaround in place; enforcer left stopped on purpose)
+- **severity:** `high`
+- **date:** 2026-09-30
+- **tags:** dell-smm, alienware, m15-r2, fan-control, ec, thermal
+
+**What.** The m15 R2 EC exposes one shared cooling level. Verified directly by
+hand with the enforcer stopped:
+
+```
+write cooling_device23 (dell-smm-fan1) cur_state=2   ->  cd23=2 cd24=2
+write cooling_device24 (dell-smm-fan3) cur_state=0   ->  cd23=0 cd24=0   <-- fan1 zeroed too
+```
+
+`cur_state` is not per-fan. The second write governs both. Therefore the
+intended "Broken GPU Fan" posture (fan1 max + fan3 off) is **not expressible**
+through this interface: commanding fan3 off necessarily commands fan1 off.
+
+**How this went wrong.** `fan_enforcer.py:225-244` writes on-fans first then
+off-fans last, and the comment claims that ordering keeps a grinding fan
+commanded off. It does — but because the level is shared, the off-fan write
+lands on the whole bus and the on-fan is clobbered. So the enforcer faithfully
+enforces an intent file that says "CPU max, GPU off" and produces **both fans
+off**. `desired.json` (`/etc/fan-control/desired.json`) held that intent during
+this session; the enforcer was the thing turning the CPU fan off every 1.5 s.
+
+**Why nobody noticed for hours.** `dell_smm` `fan1_input` reported 7100–7300 rpm
+against a stated `fan1_max` of 3900 — an impossible value that read as "CPU fan
+at full, profile holding". `fanctl status` displayed the same figure. The
+trustworthy signal is `cooling_device23/cur_state`, which read **0** the entire
+time. The operator heard the silence before the tooling reported it.
+
+**Potentially misleading tooling found alongside.**
+- `fanctl status` reports `desired=~/.config/fan_control/desired.json`, but the
+  enforcer reads `/etc/fan-control/desired.json` (see `intent.py`: the home path
+  is a read-only legacy fallback that "nothing writes any more"). So `status`
+  names a file that is not in force.
+- `fanctl apply` writes that same legacy path, which is why an applied profile
+  silently reverted after ~30 s until intent was written via `intent.save()`.
+
+**Workaround in place (2026-09-30).** Enforcer **stopped** and the EC level
+driven directly to a single shared value:
+
+| level | fan1 | fan3 | package |
+|---|---|---|---|
+| 0 | off | off | unsafe |
+| **1** | **~2500–3500 rpm** | **~2200–2800 rpm** | **59 °C idle, 93 °C under 6-core load** |
+| 2 | ~3800 rpm | ~3500 rpm | 57 °C idle |
+
+Level 1 gives the intended effect as closely as the hardware allows: the CPU fan
+runs and genuinely cools, the GPU fan turns slowly enough to quiet the grind but
+still moves air, and the GPU stays ~50 °C. `thermal-guard.service` remains the
+backstop for the CPU.
+
+**Revert / restore.** `sudo systemctl start fan-enforcer` restores the
+(incorrect) intended posture — which will stop the CPU fan. `sudo systemctl stop
+fan-enforcer` + `echo 2 | sudo tee /sys/class/thermal/cooling_device23/cur_state`
+returns to full. Neither survives reboot: `/etc/fan-control/desired.json` still
+encodes the unachievable intent, so a reboot re-enables the enforcer and
+re-off's both fans. **A fix is needed before the next reboot.**
+
+**Fix, not yet done.** Teach the enforcer the shared-level constraint: refuse or
+rewrite a mixed "on + off" intent to the nearest achievable shared level (1)
+instead of silently zeroing the CPU fan, and surface the conflict at apply time.
+Also make `status` report the EC level and the in-force intent path, and drop
+the over-max RPM reading rather than printing it as evidence.

@@ -166,54 +166,74 @@ def load_desired() -> dict[int, dict]:
     }
 
 
-def apply_once(hwmon: Path, fans: list[int], desired: dict[int, dict]) -> None:
-    """Apply desired state.
+def resolve_intents(
+    desired: dict[int, dict], fans: list[int]
+) -> tuple[dict[int, int], list[int], list[int]]:
+    """Split desired state into (on-duty, off, auto) honouring the shared level.
 
-    m15 R2 / dell_smm_hwmon: PWM duty is shared (a late pwm3 write can
-    re-drive fan1), but per-fan *order* sticks when we write on-fans
-    first and off-fans last — the same sequence as fan_daemon's proven
-    GOOD config (CPU max, GPU off → fan3 sits at EC floor ~500 rpm).
+    The m15 R2 EC exposes ONE cooling register through two per-fan
+    ``cooling_device*`` views, so a fan's "off" is really "the whole bus off".
+    Measured 2026-09-30 (enforcer stopped, direct writes):
 
-    Safety rules:
-      * Never command fan1 off while any other fan must stay on.
-      * Write every on-fan (manual + duty + level) before any off-fan.
-      * Off-fans get pwm=0 and cooling level 0 only after on-fans are set.
-      * All-off still zeros the whole bus.
-      * Auto fans go to enable=2 only when nothing else is being driven.
+        write fan1 cur_state=2  ->  cd23=2 cd24=2
+        write fan3 cur_state=0  ->  cd23=0 cd24=0   <-- CPU fan zeroed too
+
+    Therefore a *mixed* on+off request is not expressible. Rather than honour it
+    and silently stop CPU cooling, the off-fan is dropped and the survivors run
+    at a cooling level. An explicit all-off request is left alone: that is the
+    operator's call, and safety refusal belongs at ``fanctl``'s gate.
     """
-    specs: dict[int, dict] = {}
-    for idx in fans:
-        s = desired.get(idx)
-        if isinstance(s, dict):
-            specs[idx] = s
-    if not specs:
-        return
-
     on: dict[int, int] = {}
     off: list[int] = []
     autos: list[int] = []
-    for idx, spec in specs.items():
+    for idx in fans:
+        spec = desired.get(idx)
+        if not isinstance(spec, dict):
+            continue
         if spec.get("auto"):
             autos.append(idx)
         elif spec.get("off") or int(spec.get("pwm", 0) or 0) == 0:
-            # Explicit off intent (or pwm 0) — not mixed into "on".
-            if idx == 1 and any(
-                not specs[j].get("off")
-                and not specs[j].get("auto")
-                and int(specs[j].get("pwm", 0) or 0) > 0
-                for j in specs
-                if j != 1
-            ):
-                # Refuse CPU-off while another fan needs air; hold prior duty.
-                continue
             off.append(idx)
         else:
             on[idx] = max(1, min(255, int(spec.get("pwm", 0) or 0)))
 
     all_off = bool(off) and not on and not autos
+    if off and on and not all_off:
+        # Mixed request: the shared register cannot give one fan air and the
+        # other none. Keep every fan that wanted duty, drop the "off" wants,
+        # and make sure the CPU fan is among the survivors.
+        dropped = sorted(off)
+        off = []
+        on.setdefault(1, 255)
+        sys.stderr.write(
+            f"fan_enforcer: shared EC cooling level cannot hold "
+            f"{dropped} off while {sorted(on)} run; dropped the off request "
+            f"and kept cooling on (see ISS-010)\n"
+        )
+    return on, off, autos
+
+
+def apply_once(hwmon: Path, fans: list[int], desired: dict[int, dict]) -> None:
+    """Apply desired state.
+
+    m15 R2 / dell_smm_hwmon: the EC cooling level is SHARED between fan1 and
+    fan3 (see ``resolve_intents`` and ISS-010), so per-fan ordering is not
+    enough — a late off-fan write zeroes the CPU fan as well. The achievable
+    postures are all-off, or a single shared level applied to every fan.
+
+    Safety rules:
+      * Never let an off-fan write land after an on-fan on a shared level.
+      * Mixed on+off intent degrades to "all wanted fans on", loudly.
+      * Explicit all-off still zeros the whole bus.
+    """
+    on, off, autos = resolve_intents(desired, fans)
+    if not (on or off or autos):
+        return
+
+    all_off = bool(off) and not on and not autos
     try:
         if all_off:
-            for idx in sorted(specs):
+            for idx in sorted(off):
                 _write_int(hwmon / f"pwm{idx}_enable", 1)
                 _write_int(hwmon / f"pwm{idx}", 0)
                 cd = find_cooling_device(idx)
@@ -222,43 +242,33 @@ def apply_once(hwmon: Path, fans: list[int], desired: dict[int, dict]) -> None:
             return
 
         if on:
-            # On-fans FIRST (fan1 last among on so CPU duty wins the bus),
-            # then off-fans LAST so a grinding fan stays commanded off.
+            # One shared level for the whole bus, driven by the strongest
+            # requested duty: any fan asking for 255 needs level 2, everything
+            # else can sit at level 1. On-fans first so the winning write is not
+            # clobbered by a later off-fan (there is none in this branch).
+            level = 2 if max(on.values()) >= 255 else 1
             order = sorted(on, key=lambda i: (i == 1, i))
             for idx in order:
                 duty = on[idx]
                 _write_int(hwmon / f"pwm{idx}_enable", 1)
                 _write_int(hwmon / f"pwm{idx}", duty)
-                cd = find_cooling_device(idx)
-                # The raw PWM write is inert on this EC: the discrete cooling
-                # level is what actually moves the fan, and cur_state is
-                # sticky, so a duty below 255 used to be silently ignored
-                # (measured 2026-09-27: 7300 rpm at pwm 255, 128 and 1 alike —
-                # see ISS-009). Drive the level explicitly for every non-auto
-                # state, or "low" is a control that does nothing.
-                if cd:
-                    _write_int(cd / "cur_state", 2 if duty >= 255 else 1)
-            for idx in sorted(off):
-                _write_int(hwmon / f"pwm{idx}_enable", 1)
-                _write_int(hwmon / f"pwm{idx}", 0)
-                cd = find_cooling_device(idx)
-                if cd:
-                    _write_int(cd / "cur_state", 0)
+            # Level last, and only once: the register is shared, so writing it
+            # per fan is what zeroed the CPU fan (ISS-010).
+            cd = find_cooling_device(max(on, key=lambda i: (on[i], i == 1)))
+            if cd:
+                _write_int(cd / "cur_state", level)
         elif autos and not off:
             for idx in sorted(autos):
                 _write_int(hwmon / f"pwm{idx}_enable", 2)
         elif autos and off:
-            # Mixed auto + off with no explicit on: still hold off-fans.
-            for idx in sorted(autos):
-                _write_int(hwmon / f"pwm{idx}_enable", 2)
             for idx in sorted(off):
                 _write_int(hwmon / f"pwm{idx}_enable", 1)
                 _write_int(hwmon / f"pwm{idx}", 0)
-                cd = find_cooling_device(idx)
-                if cd:
-                    _write_int(cd / "cur_state", 0)
-    except Exception:
-        pass
+            for idx in sorted(autos):
+                _write_int(hwmon / f"pwm{idx}_enable", 2)
+    except OSError as exc:  # pragma: no cover - hardware write failure
+        sys.stderr.write(f"fan_enforcer: apply failed: {exc}\n")
+        raise
 
 
 def main() -> int:
