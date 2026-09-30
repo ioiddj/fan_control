@@ -523,12 +523,15 @@ Fan speed alone does not explain the acoustics; the content does.
    click/pop signature — an intermittent contact, which is exactly what a
    degrading bearing or a loose harness sounds like. If it recurs
    irregularly, that is the precursor worth chasing.
-2. **Capture warm-up.** The dip is at index 0 of *both* runs, which smells like
-   an `arecord` start-up artifact. **Tested and not eliminated by sample count**:
-   all four captures returned exactly 32000 bytes / 16000 samples, so the first
-   buffer is not short. Still the simpler explanation until proven otherwise,
-   and it is cheap to settle — take N samples with no gap and see whether a
-   low-rms sample appears at a non-zero index.
+2. **Capture warm-up — CONFIRMED, transient ruled out.** The dip sat at index 0
+   of both runs, which smells like an `arecord` start-up artifact. Decisive
+   test: 10 captures taken back-to-back with **no idle gap**, and the high-crest
+   sample was *still* at index 0 only (crest 12.6 at i=0; 1.92-2.21 for i=1..9).
+   A real mechanical transient would land at random indices under continuous
+   sampling. Sample count was separately confirmed equal (32000 bytes each), so
+   it is not a truncated buffer. **Conclusion: discard or flag the first sample
+   after any capture gap** — it is an instrument artifact, and treating it as a
+   precursor would have been a false positive from day one.
 
 **Trap caught, worth keeping in the notes.** `r(pkg, rms) = -0.568` over 14
 samples looks like a real thermal/acoustic coupling. Excluding sample 0 — which
