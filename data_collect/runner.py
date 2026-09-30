@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -60,6 +61,41 @@ def _machine_id() -> str:
     return "unknown"
 
 
+def _fan_control_posture() -> dict[str, object]:
+    """Record the cooling-control posture this run was collected under."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    posture: dict[str, object] = {
+        "enforcer_active": None,
+        "guard_active": None,
+        "ec_level": None,
+        "intent": None,
+        "note": "fan_control must be OFF for a clean acoustic baseline; "
+                "the enforcer writes the EC every 1.5s",
+    }
+    for key, unit in (("enforcer_active", "fan-enforcer"), ("guard_active", "thermal-guard")):
+        try:
+            r = subprocess.run(["systemctl", "is-active", unit],
+                               capture_output=True, text=True, timeout=5, check=False)
+            posture[key] = r.stdout.strip() or "unknown"
+        except (OSError, subprocess.SubprocessError):
+            posture[key] = "unknown"
+    for cd in ("/sys/class/thermal/cooling_device23", "/sys/class/thermal/cooling_device24"):
+        try:
+            posture["ec_level"] = int(_Path(cd, "cur_state").read_text().strip())
+            break
+        except (OSError, ValueError):
+            continue
+    try:
+        posture["intent"] = _json.loads(
+            _Path("/etc/fan-control/desired.json").read_text()
+        ).get("fans")
+    except (OSError, ValueError, AttributeError):
+        posture["intent"] = None
+    return posture
+
+
 def write_manifest(out_dir: Path, cfg: RunConfig, repo: Path) -> Path:
     """Provenance record. Written BEFORE the first row so a crashed run still
     has a manifest explaining what it was doing."""
@@ -88,6 +124,12 @@ def write_manifest(out_dir: Path, cfg: RunConfig, repo: Path) -> Path:
             "features only; no PCM retained. No network transmission."
         ),
     }
+    # Fan-control posture is part of the experimental condition, not an
+    # afterthought. The enforcer writes to the EC every 1.5 s to hold the
+    # profile; that is both the fan's operating point AND potentially audible
+    # coil activity in the acoustic channel. A dataset that does not record
+    # this cannot be interpreted later.
+    man["fan_control_posture"] = _fan_control_posture()
     man.update(manifest_fields(cfg.tier))
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "manifest.json"
@@ -123,6 +165,21 @@ def write_status(out_dir: Path, cfg: RunConfig, *, active: bool, tick: int, mess
     return p
 
 
+class _Stopped(Exception):
+    """Raised in the tick loop when a supervisor asks us to stop."""
+
+
+def _install_signal_handlers() -> None:
+    def _handler(signum: int, _frame: object) -> None:
+        raise _Stopped(f"signal {signum}")
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _handler)
+        except (ValueError, OSError):  # not on the main thread
+            pass
+
+
 def collect(cfg: RunConfig, *, repo: Path | None = None) -> int:
     repo = repo or Path(__file__).resolve().parents[1]
     out_dir = cfg.out_root / f"collect_{cfg.run_id}_{cfg.tier.value}_{cfg.label}"
@@ -131,6 +188,7 @@ def collect(cfg: RunConfig, *, repo: Path | None = None) -> int:
     cols = columns_for(cfg.tier)
     names = [c for c in cols if c not in ("ts_utc", "tier", "run_id", "tick", "elapsed_s")]
 
+    _install_signal_handlers()
     man = write_manifest(out_dir, cfg, repo)
     rows_path = out_dir / "rows.csv"
     t_start = time.time()
@@ -178,6 +236,12 @@ def collect(cfg: RunConfig, *, repo: Path | None = None) -> int:
                 time.sleep(max(0.0, cfg.interval_s - spent))
         except KeyboardInterrupt:
             write_status(out_dir, cfg, active=False, tick=tick, message="interrupted")
+        except _Stopped:
+            # SIGTERM from a supervisor. Python does not convert SIGTERM into
+            # KeyboardInterrupt, so without this the process would die with
+            # status.json still saying active=true and the applet would show a
+            # phantom COLLECTING banner indefinitely.
+            write_status(out_dir, cfg, active=False, tick=tick, message="stopped (SIGTERM)")
         finally:
             write_status(out_dir, cfg, active=False, tick=tick,
                          message=f"complete: {tick} ticks")

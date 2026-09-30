@@ -266,3 +266,41 @@
   implying the step was demonstrated. No grind labels exist yet; the dataset is
   a quiet baseline and the notebook claims only methodology.
 - **related:** ISS-012, ISS-012b
+
+## CHG-011 — supervised long-run collection: posture in the manifest, SIGTERM-safe
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** feat(collect-long) — start/stop/status for multi-day runs, with fan-control posture recorded
+- **how:** `scripts/collect-long.sh` (start|stop|status) wrapping the collector.
+  Three things a bare `--duration` did not do:
+  - **Preflight refusal is fatal.** Proves the consent gate refuses *before*
+    starting a long run; if the gate stops refusing, the run does not proceed.
+  - **SIGTERM is handled in the runner.** Python does not convert SIGTERM to
+    `KeyboardInterrupt`, so the old `finally` never ran and a supervised stop
+    left `status.json` claiming `active=true` — a phantom COLLECTING banner in
+    the panel applet until the next run. Verified: status now ends
+    `active=false, message='complete: N ticks'`.
+  - **Fan-control posture is part of the condition and is recorded.**
+    `manifest.json` gains `fan_control_posture` (enforcer/guard state, EC level,
+    held intent). The enforcer writes the EC every 1.5 s, which is both the
+    fan's operating point and potentially audible in the acoustic channel, so a
+    dataset that omits it cannot be interpreted later.
+- **Design decision worth flagging:** the enforcer is **left running by
+  default**. It was briefly the opposite, and that was wrong: the CPU fan on
+  this machine has hit 100 °C repeatedly, so disabling its cooling for a
+  cleaner acoustic channel is a bad trade over a long unattended run. Stopping
+  it is now opt-in (`--stop-fan-control`) and documented as a short-supervised-
+  run-only choice.
+- **reverse:** `scripts/collect-long.sh stop`; delete the script. The runner
+  changes are additive (a signal handler and one manifest field).
+- **verify:** shellcheck + `bash -n` clean. Exercised start → status → stop on
+  this host: collects at the requested cadence, records posture
+  (`enforcer=active guard=active ec_level=2`), and finalises status on stop.
+  Refuses to start without `DATA_COLLECT_CONSENT=1`. `./scripts/check.sh` 8
+  gates green.
+- **side_effects:** none beyond the collection itself. Data volume ~3 MB/day.
+  Leaves cooling exactly as found; restores the enforcer if it stopped it.
+- **related:** ISS-012

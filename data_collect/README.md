@@ -213,3 +213,41 @@ this data can support:
   inherits that fault.
 - **Temperature is a coarse covariate** for bearing health; the acoustic channel
   is the one carrying the real signal.
+
+---
+
+## Long runs (hours/days)
+
+For a multi-day run use the supervisor, which handles the operational concerns a
+bare `--duration 86400` does not:
+
+```bash
+DATA_COLLECT_CONSENT=1 scripts/collect-long.sh start \
+    --tier light --interval 5 --hours 72 --label weekend
+scripts/collect-long.sh status
+scripts/collect-long.sh stop
+```
+
+It adds three things worth knowing about:
+
+- **A preflight refusal is fatal.** The script proves the consent gate *refuses*
+  before starting a multi-day run. If the gate ever stops refusing, the long run
+  does not proceed rather than quietly collecting without permission.
+- **SIGTERM is handled by the collector**, so a supervised `stop` finalises
+  `status.json` as `active=false` and the applet shows idle. Without this the
+  process dies with the status still claiming `active=true`, and the panel shows
+  a phantom COLLECTING banner until the next run.
+- **Fan-control posture is recorded, and left alone by default.** The enforcer
+  writes the EC every 1.5 s to hold the fan profile. That is both the fan's
+  operating point and potentially audible coil activity in the acoustic channel,
+  so it is part of the experimental condition. Every manifest records
+  `fan_control_posture` (enforcer/guard state, EC level, held intent).
+
+  By default the enforcer keeps running. The CPU fan on this machine has reached
+  100 °C repeatedly, so removing its cooling to get a marginally cleaner acoustic
+  channel is a bad trade for a long unattended run. Use `--stop-fan-control` only
+  for a short supervised run where the acoustic baseline matters more than
+  throughput.
+
+**Data volume is trivial** — about 190 bytes/row, so ~3 MB/day at a 5 s
+interval, ~90 MB for a month.
