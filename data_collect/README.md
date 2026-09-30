@@ -222,11 +222,14 @@ For a multi-day run use the supervisor, which handles the operational concerns a
 bare `--duration 86400` does not:
 
 ```bash
-DATA_COLLECT_CONSENT=1 scripts/collect-long.sh start \
+DATA_COLLECT_CONSENT=1 .venv/bin/python data_collect/long_run.py start \
     --tier light --interval 5 --hours 72 --label weekend
-scripts/collect-long.sh status
-scripts/collect-long.sh stop
+.venv/bin/python data_collect/long_run.py status
+.venv/bin/python data_collect/long_run.py stop
 ```
+
+`start` runs in the foreground and supervises, so Ctrl-C stops it and always
+restores the fan-control posture. Use `&` (or a systemd unit) to background it.
 
 It adds three things worth knowing about:
 
@@ -248,6 +251,13 @@ It adds three things worth knowing about:
   channel is a bad trade for a long unattended run. Use `--stop-fan-control` only
   for a short supervised run where the acoustic baseline matters more than
   throughput.
+
+**Why Python, not bash.** This started as a 172-line shell script and was
+rewritten in Python after it produced two real bugs in one afternoon: it invoked
+the runner by file path (which fails on relative imports) and it mis-parsed
+arguments. Argument handling and string assembly are where shell goes wrong, and
+neither failure was obvious at the call site. The Python version gets
+`argparse` (self-documenting `--help`), typed `Options`, and is unit-testable.
 
 **Data volume is trivial** — about 190 bytes/row, so ~3 MB/day at a 5 s
 interval, ~90 MB for a month.

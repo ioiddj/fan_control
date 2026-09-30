@@ -304,3 +304,37 @@
 - **side_effects:** none beyond the collection itself. Data volume ~3 MB/day.
   Leaves cooling exactly as found; restores the enforcer if it stopped it.
 - **related:** ISS-012
+
+## CHG-012 — long-run supervision moves to Python (python-first), bash script removed
+
+- **scope:** `project`
+- **status:** `applied`
+- **date:** 2026-09-30
+- **kind:** `script`
+- **Subject:** refactor(data_collect) — `long_run.py` replaces `scripts/collect-long.sh`
+- **how:** Rewrote the 172-line shell supervisor as
+  `data_collect/long_run.py` and deleted `scripts/collect-long.sh`. Same
+  behaviour — consent required, preflight refusal is fatal, fan-control
+  posture explicit, SIGTERM reaches the collector so `status.json` finalises
+  — with `argparse` (self-documenting `--help`), a frozen `Options` record,
+  and a supervisor that restores the fan-control posture in a `finally`.
+- **Why:** the operator's rule is python-first, and the netwatch AGENTS.md
+  already states it ("Prefer Python modules over new bash business logic").
+  The shell version had produced two real bugs in one afternoon: it invoked
+  the runner by file path (fails on relative imports) and its argument
+  handling produced a misleading error. Neither was obvious at the call
+  site. Shell string assembly is where those failures live.
+- **reverse:** restore `scripts/collect-long.sh` from
+  `f9aad9028e43bc622b9584933abbfaa685c8dbab4a635fe5fc8457484d6b4216` and
+  delete `data_collect/long_run.py` + `tests/test_long_run.py`. Nothing else
+  imports either.
+- **verify:** 16 tests in `tests/test_long_run.py` — argument parsing, the
+  consent refusals, preflight-aborts-on-broken-gate, the enforcer-runs-by-
+  default invariant, posture restoration, and stale/corrupt pidfile handling.
+  Two fault injections turn tests red: ignoring `--stop-fan-control` (unsafe
+  default) and removing posture restoration. `./scripts/check.sh` 8 gates
+  green.
+- **side_effects:** none on the machine. `start` now runs in the foreground
+  and supervises, so Ctrl-C stops it and always restores the posture; use `&`
+  or a unit to background it. The README shows the new invocation.
+- **related:** ISS-012
