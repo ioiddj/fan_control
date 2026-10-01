@@ -407,7 +407,7 @@
 
 ## CHG-014 — a fanctl write the enforcer will not undo (ISS-011 item 2)
 
-- **scope:** `project` · **status:** `applied` · **kind:** `fix` · **date:** 2026-10-01
+- **scope:** `project` · **status:** `applied` · **kind:** `package` · **date:** 2026-10-01
 - **subject:** `fix(fan_control): every fanctl mutation records intent before it touches the EC`
 - **how:**
   - All six `fanctl` mutation surfaces (`apply`, `off`, `max`, `auto`, `set`,
