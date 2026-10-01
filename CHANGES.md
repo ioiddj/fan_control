@@ -338,3 +338,55 @@
   and supervises, so Ctrl-C stops it and always restores the posture; use `&`
   or a unit to background it. The README shows the new invocation.
 - **related:** ISS-012
+---
+
+## CHG-013 — status stops naming a file that is not in force and stops reporting an impossible rpm as health
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-10-01
+- **subject:** `fix(fan_control): report the in-force intent path, flag implausible rpm, stop the 1.5s warning flood`
+- **how:**
+  - `hardware.FanState` gains `rpm_max` (read from `fanN_max` in `discover()`) and
+    an `rpm_implausible` property: true when `rpm > rpm_max`, with `rpm_max == 0`
+    meaning "not reported" and `rpm == 0` being a real reading, so absence never
+    trips the flag.
+  - `ctl._desired_candidates()` delegates to `intent.candidates()` instead of
+    keeping a second, inversely-ordered copy. `status` therefore names
+    `/etc/fan-control/desired.json`, the file the unit pins.
+  - `cmd_status` carries `rpm_max` / `rpm_implausible` per fan plus a top-level
+    `rpm_unreliable`, prints `IMPLAUSIBLE` in place of a bare number, and emits an
+    explicit warning pointing at `cooling_device cur_state` as the trustworthy
+    signal. The duplicated `payload` assignment in `cmd_status` is gone.
+  - `fan_enforcer.resolve_intents()` routes its degraded-intent warning through
+    `_warn_once()`, keyed by condition signature: stated on change, re-stated at
+    most every `WARNING_REPEAT_SECONDS` (900), and forgotten when it clears so a
+    recurrence is not suppressed forever.
+  - `tests/test_install_contract.py` gains a gate asserting the installed
+    `/usr/local` enforcer is byte-identical to the checkout, resolving the path
+    from the unit's `ExecStart` rather than hardcoding it. This is ISS-011 item 4.
+- **reverse:**
+  `fossil revert` this check-in, then
+  `sudo ./scripts/install.sh` to redeploy the previous enforcer, and
+  `sudo systemctl restart fan-enforcer.service`. The intent file is untouched by
+  this change; the posture change made in the same session is CHG-014.
+- **verify:**
+  - `./scripts/check.sh` → **all gates passed (8 checked), exit 0** — 235 headless +
+    19 GUI + 20 analysis + notebook + flake8 + 39-module import check + mypy +
+    shellcheck.
+  - New: `tests/test_status_honesty.py` (11 tests) and 3 rate-limit tests in
+    `tests/test_shared_level.py`. Both were red before implementation — verified
+    via `pytest` (`10 failed, 1 passed`) and via the editor's type checker, which
+    rejected `rpm_max` / `rpm_implausible` as unknown attributes.
+  - The install-contract gate earned its place immediately: it failed on first run
+    against the pre-reinstall tree, then passed after `install.sh`.
+  - Runtime, measured this session: `fanctl status` prints
+    `fan1 4300 rpm IMPLAUSIBLE (rpm_max=3900)` plus the warning, and
+    `desired=/etc/fan-control/desired.json`.
+  - Runtime, journal: after restart the new enforcer PID emitted the degraded-intent
+    warning **once** and stayed silent for 1m33s; the previous PID emitted ~39/min.
+- **side_effects:** `status` now shows `IMPLAUSIBLE` where it previously showed a
+  confident number, which may look like a regression to anyone reading only the
+  RPM column — it is the correction. Any script parsing `fanctl status --json`
+  should read the new `rpm_unreliable` flag rather than inferring health from
+  `rpm`. `_desired_candidates()` order changed, so anything that depended on the
+  legacy copy winning now reads the SSOT.
+- **related:** ISS-013, ISS-010, ISS-011

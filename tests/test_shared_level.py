@@ -178,3 +178,63 @@ def test_resolve_pure_on_keeps_duties() -> None:
     )
     assert on == {1: 255, 3: 128}
     assert not off
+
+
+# ── the warning must not become the log ─────────────────────────────────────
+#
+# resolve_intents() runs every 1.5 s under fan-enforcer.service. Writing the
+# degraded-intent warning on every pass filled the journal with the same line
+# roughly 57,600 times a day, which is how a standing condition (ISS-010, open
+# since 2026-09-30) became invisible: the signal was there, buried in itself.
+#
+# The rule: say it when the condition *changes*, then re-state it rarely so a
+# condition that persists is still visible to someone reading the journal later.
+
+def test_warning_emitted_once_per_condition_not_every_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(fe.time, "monotonic", lambda: 1000.0)
+    fe.reset_warning_state()
+    desired = {1: {"pwm": 255, "off": False, "auto": False},
+               3: {"pwm": 0, "off": True, "auto": False}}
+    for _ in range(20):
+        fe.resolve_intents(desired, fans=[1, 3])
+    assert capsys.readouterr().err.count("shared EC cooling level") == 1
+
+
+def test_warning_repeats_after_the_repeat_interval(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A condition that never resolves must still resurface periodically."""
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(fe.time, "monotonic", lambda: clock["t"])
+    fe.reset_warning_state()
+    desired = {1: {"pwm": 255, "off": False, "auto": False},
+               3: {"pwm": 0, "off": True, "auto": False}}
+    fe.resolve_intents(desired, fans=[1, 3])
+    for step in range(1, 41):
+        clock["t"] = 1000.0 + step * fe.WARNING_REPEAT_SECONDS
+        fe.resolve_intents(desired, fans=[1, 3])
+    # 40 further passes spaced one repeat-interval apart: each may re-state,
+    # but none of them may be silent forever.
+    assert capsys.readouterr().err.count("shared EC cooling level") >= 2
+
+
+def test_warning_returns_when_the_condition_changes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(fe.time, "monotonic", lambda: 1000.0)
+    fe.reset_warning_state()
+    mixed = {1: {"pwm": 255, "off": False, "auto": False},
+             3: {"pwm": 0, "off": True, "auto": False}}
+    quiet = {1: {"pwm": 128, "off": False, "auto": False},
+             3: {"pwm": 0, "off": False, "auto": True}}
+    for _ in range(5):
+        fe.resolve_intents(mixed, fans=[1, 3])
+    assert capsys.readouterr().err.count("shared EC cooling level") == 1
+    for _ in range(5):
+        fe.resolve_intents(quiet, fans=[1, 3])
+    assert capsys.readouterr().err.count("shared EC cooling level") == 0
+    for _ in range(5):
+        fe.resolve_intents(mixed, fans=[1, 3])
+    assert capsys.readouterr().err.count("shared EC cooling level") == 1

@@ -583,3 +583,68 @@ and the `CONSENT.md` + `README.md` methodology. A dataset without the manifest
 is not analysable — `validate_dataset()` refuses it, and so should any consumer.
 
 **related:** ISS-012, CHG-008, CHG-009
+---
+
+## ISS-013 — the enforcer was re-enabled over a deliberate workaround, nothing re-raised it, and the status surface hid both
+
+- **status:** `open` (the reporting half is fixed in CHG-013; the posture half is blocked on the hardware)
+- **severity:** `high`
+- **date:** 2026-10-01
+- **tags:** dell-smm, ec, fan-control, systemd, silent-failure, shared-level
+
+**What.** Three things compounded while the machine sat in a known-bad fan posture.
+
+1. **The workaround was silently undone.** ISS-010's remedy was *enforcer stopped,
+   shared EC level driven directly to 1*, and it noted "a fix is needed before the
+   next reboot". The journal shows `fan-enforcer` started at 04:08, 04:17 and
+   finally 05:11:54 on 2026-09-30 — roughly 90 minutes after the workaround was
+   applied — and it has run since. Nothing recorded the reversal, so the ISS-010
+   note read as current when it had not been true for a day and a half. The
+   posture had silently returned to shared level 2, i.e. the dying GPU fan pinned
+   to full speed, which is the worst duty for a failing bearing.
+
+2. **The status surface named a file that was not in force.** `ctl._desired_candidates()`
+   was a second copy of the intent candidate list, ordered *legacy-home first*
+   while the unit pins `FAN_DESIRED_STATE=/etc/fan-control/desired.json`.
+   `fanctl status` therefore reported
+   `desired=/home/user/.config/fan_control/desired.json` — a file nothing writes
+   any more. It looked like evidence of where intent came from. `intent.py`
+   already had the order right, so there were two lists and only one was correct
+   (the duplication ISS-011 names).
+
+3. **An impossible rpm was reported as health.** `fan1_input` reads 7100-7300 rpm
+   against a `fan1_max` of 3900; `fan3_input` has been observed above its own
+   maximum too. `status` printed those numbers as speeds, and `triage` — the
+   emergency-debugging entry point — scored "spinning" from them. A tachometer
+   cannot outrun the fan it measures, so a reading above the fan's own maximum is
+   evidence that the register pair is untrustworthy, never evidence of health.
+
+Additionally, `resolve_intents()` wrote its degraded-intent warning on *every*
+1.5 s pass, roughly 57,600 identical lines a day. The ISS-010 signal was present
+the whole time and buried in itself.
+
+**Why the grinding could not be confirmed from sensors.** `fan3_input` is not
+trustworthy (above its own maximum at times) and `HARDWARE_NOTES.md` records
+that grinding is tach-blind — RPM variance cannot catch it, early detection
+needs acoustics, and the acoustic path returns zero features (ISS-006). So the
+only valid instrument for this fault is the operator's ears; no amount of sensor
+work can close the loop.
+
+**Potential fix.** Reporting half is done (CHG-013). What remains:
+
+1. Decide the posture question the schema cannot answer: `off: true` on one fan
+   is not expressible, and the intent has no way to say "quiet". The choices are
+   a first-class shared-level field, or refusing single-fan off at apply time —
+   the latter breaks the contract `test_safety_accepts_broken_gpu_profile`
+   asserts, so it is a product decision, not a mechanical fix.
+2. Degrading an unachievable mixed request to level 1 rather than 2 (ISS-010's
+   own prescription) trades CPU headroom for GPU-fan quietness. Under the
+   concurrent `opencode` load observed this session the package sat 79-83 °C at
+   level 1 versus 68-75 °C at level 2, with `thermal-guard` carrying the peaks.
+   That trade needs an explicit decision, not a default.
+3. Record posture changes somewhere durable, so a workaround cannot be silently
+   reversed. Host `ISS-078` is the same defect class — a safety net removed by
+   desktop state, silent by design.
+4. Replace the GPU fan. No software change fixes a worn sleeve bearing;
+   `HARDWARE_NOTES.md` is explicit that a grinding fan contributes no cooling.
+   ISS-011 already orders the enforcer merge behind this.

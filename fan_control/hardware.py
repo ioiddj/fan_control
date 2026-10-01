@@ -23,6 +23,26 @@ class FanState:
     pwm_enable: int = 0  # 0=off, 1=manual, 2=auto
     pwm_max: int = 255
     pwm_min: int = 0
+    #: ``fanN_max`` as the driver reports it; 0 when the register is absent.
+    rpm_max: int = 0
+
+    @property
+    def rpm_implausible(self) -> bool:
+        """True when rpm exceeds the fan's own reported maximum.
+
+        On this machine ``fan1_input`` reads 7100-7300 rpm against a
+        ``fan1_max`` of 3900, and ``fan3_input`` has been observed above its
+        own maximum too. A tachometer cannot outrun the fan it measures, so a
+        reading above that fan's own maximum is evidence that the register
+        pair is untrustworthy -- never evidence of health. Reporting such a
+        number as a healthy RPM is what let a stopped fan read as running for
+        hours (ISS-010).
+
+        0 rpm is a real reading, not an impossible one, so it never trips this.
+        An absent maximum means "not reported", which is not the same as
+        "impossible", so it does not trip this either.
+        """
+        return self.rpm > 0 and self.rpm_max > 0 and self.rpm > self.rpm_max
 
 
 @dataclass
@@ -144,6 +164,7 @@ def discover() -> SystemState:
         fan.pwm_enable = _read_int(hwmon / f"pwm{i}_enable") or 0
         fan.pwm_max = _read_int(hwmon / f"pwm{i}_max") or 255
         fan.pwm_min = _read_int(hwmon / f"pwm{i}_min") or 0
+        fan.rpm_max = _read_int(hwmon / f"fan{i}_max") or 0
         state.fans.append(fan)
 
     return state

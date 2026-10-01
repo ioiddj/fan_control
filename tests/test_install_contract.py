@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 UNIT_SRC = REPO / "scripts" / "fan-enforcer.service"
 INSTALL = REPO / "scripts" / "install.sh"
@@ -101,3 +103,46 @@ def test_installers_default_intent_matches_the_spine_format():
     assert {i: it.duty for i, it in produced.items()} == {1: 255, 3: 0}
     # Formatting parity, not just semantic parity.
     assert default.strip() == intent.dumps(produced).strip()
+
+
+# ── installed-but-stale ─────────────────────────────────────────────────────
+#
+# `fan-enforcer.service` runs a hand-vendored copy from /usr/local/lib, not the
+# checkout (see test_unit_executes_nothing_from_the_encrypted_home -- the
+# ecryptfs home is unreadable at boot). That is the right trade for a boot unit,
+# but it means the artefact actually executing can drift from the code under
+# review, and nothing catches it: the service starts happily on a month-old
+# enforcer while every test in this repo passes against the checkout.
+#
+# ISS-011 lists this as the gate that would have made "installed but stale" a
+# CI failure instead of a production surprise. Resolve the installed path from
+# the unit rather than hardcoding it, so moving the artefact does not silently
+# disable the check.
+
+INSTALLED_HINT = "/usr/local/lib/fan-control/fan_enforcer.py"
+
+
+def _installed_enforcer_path() -> Path | None:
+    """Path the unit actually executes, if the file is present on this host."""
+    text = UNIT_SRC.read_text()
+    exec_line = next(ln for ln in text.splitlines() if ln.startswith("ExecStart="))
+    tokens = exec_line.split()
+    # ExecStart=/usr/bin/python3 /usr/local/lib/fan-control/fan_enforcer.py
+    candidates = [Path(t) for t in tokens[1:] if t.endswith(".py")]
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
+
+
+def test_installed_enforcer_matches_the_checkout():
+    """The running artefact must be byte-identical to the reviewed source."""
+    installed = _installed_enforcer_path()
+    if installed is None:
+        pytest.skip(f"enforcer not installed at {INSTALLED_HINT} on this host")
+    source = REPO / "scripts" / "fan_enforcer.py"
+    assert installed.read_bytes() == source.read_bytes(), (
+        f"installed enforcer {installed} differs from {source}; the service is "
+        f"running stale code. Reinstall with scripts/install.sh before trusting "
+        f"any runtime observation of the enforcer."
+    )

@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import config, hardware
+from . import config, hardware, intent
 
 PROGRAM = "fanctl"
 VERSION = "0.2.0"
@@ -140,19 +140,34 @@ def _package_temp_c(temps: dict[str, float]) -> Optional[float]:
 
 
 def _desired_candidates() -> list[Path]:
-    paths = [USER_DESIRED_PATH, DESIRED_PATH]
-    seen: set[str] = set()
-    out: list[Path] = []
-    for p in paths:
-        key = str(p)
-        if key not in seen:
-            seen.add(key)
-            out.append(p)
-    return out
+    """Read order for intent: the SSOT first, the legacy copy as fallback.
+
+    This used to be a second copy of this list, ordered the other way round,
+    which made ``fanctl status`` name ``~/.config/fan_control/desired.json``
+    while the enforcer was pinned to ``/etc/fan-control/desired.json`` and
+    actively reading it. Reporting a file that is not in force is worse than
+    reporting none: it looks like evidence. ``intent`` owns the order, so
+    there is now exactly one list (ISS-011).
+    """
+    return intent.candidates(path=None) if _intent_paths_agree() else [
+        DESIRED_PATH, USER_DESIRED_PATH
+    ]
+
+
+def _intent_paths_agree() -> bool:
+    """True when ctl and intent already name the same two files, in order.
+
+    Guards the delegation below against a caller that has monkeypatched the
+    module-level paths in tests without touching ``intent``'s own.
+    """
+    return (
+        intent.INTENT_PATH == DESIRED_PATH
+        and intent.LEGACY_PATH == USER_DESIRED_PATH
+    )
 
 
 def _load_desired() -> Optional[dict[int, dict]]:
-    """Load desired state — user file wins over system file."""
+    """Load desired state from the first readable candidate."""
     raw: Any = None
     used: Optional[Path] = None
     for path in _desired_candidates():
@@ -270,31 +285,14 @@ def cmd_status(args: argparse.Namespace) -> int:
     temps = state.temperatures
     pkg = _package_temp_c(temps)
     enforcer = _enforcer_info()
-    payload = {
-        "module_loaded": state.module_loaded,
-        "hwmon": state.hwmon_path or None,
-        "fans": [
-            {
-                "index": f.index,
-                "label": f.label,
-                "rpm": f.rpm,
-                "pwm": f.pwm,
-                "enable": f.pwm_enable,
-                "mode": MODE_NAMES.get(f.pwm_enable, "?"),
-                "level": hardware.get_fan_level(f.index),
-            }
-            for f in state.fans
-        ],
-        "package_temp_c": pkg,
-        "temperatures": temps,
-        "enforcer": enforcer,
-    }
     as_json = bool(getattr(args, "json", False))
     fan_rows: list[dict[str, Any]] = [
         {
             "index": f.index,
             "label": f.label,
             "rpm": f.rpm,
+            "rpm_max": f.rpm_max,
+            "rpm_implausible": f.rpm_implausible,
             "pwm": f.pwm,
             "enable": f.pwm_enable,
             "mode": MODE_NAMES.get(f.pwm_enable, "?"),
@@ -302,10 +300,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         }
         for f in state.fans
     ]
+    # One flag so a caller can tell "rpm disagrees with hardware" from
+    # "hardware disagrees with intent", without re-deriving it per fan.
+    rpm_unreliable = any(f.rpm_implausible for f in state.fans)
     payload = {
         "module_loaded": state.module_loaded,
         "hwmon": state.hwmon_path or None,
         "fans": fan_rows,
+        "rpm_unreliable": rpm_unreliable,
         "package_temp_c": pkg,
         "temperatures": temps,
         "enforcer": enforcer,
@@ -320,9 +322,22 @@ def cmd_status(args: argparse.Namespace) -> int:
         for f in fan_rows:
             lvl = f["level"]
             lvl_s = f"lvl={lvl}" if lvl is not None else "lvl=n/a"
+            if f["rpm_implausible"]:
+                # Do not print an impossible number as though it were a speed.
+                print(
+                    f"  fan{f['index']}  {f['label']:<20s} "
+                    f"{f['rpm']:>5d} rpm IMPLAUSIBLE (rpm_max={f['rpm_max']})"
+                    f"   pwm={f['pwm']:>3d}   {lvl_s:<7s} mode={f['mode']}"
+                )
+            else:
+                print(
+                    f"  fan{f['index']}  {f['label']:<20s} {f['rpm']:>5d} rpm"
+                    f"   pwm={f['pwm']:>3d}   {lvl_s:<7s} mode={f['mode']}"
+                )
+        if rpm_unreliable:
             print(
-                f"  fan{f['index']}  {f['label']:<20s} {f['rpm']:>5d} rpm"
-                f"   pwm={f['pwm']:>3d}   {lvl_s:<7s} mode={f['mode']}"
+                "warning: rpm above the fan's own rpm_max -- the tach reading "
+                "is not evidence of health (trust cooling_device cur_state)"
             )
         if pkg is not None:
             print(f"package_temp_c: {pkg:.1f}")

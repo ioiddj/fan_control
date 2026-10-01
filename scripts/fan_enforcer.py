@@ -40,6 +40,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 STATE_FILE = Path(os.environ.get("FAN_DESIRED_STATE", "/etc/fan-control/desired.json"))
 
@@ -68,6 +69,51 @@ def _user_state_file() -> Path:
 USER_STATE_FILE = _user_state_file()
 INTERVAL = 1.5
 LOG_PATH = Path("/tmp/fan_enforcer.log")
+
+#: How often a still-true warning may be restated. resolve_intents() runs
+#: every INTERVAL seconds, so an unconditional write is ~57,600 identical
+#: lines a day; that is how ISS-010 became invisible in the journal. State a
+#: warning when it changes, then re-state it this often so a condition that
+#: never resolves is still visible to whoever reads the journal later.
+WARNING_REPEAT_SECONDS = 900.0
+
+#: signature -> monotonic time last stated. Module-level so the dedupe spans
+#: every pass in the process rather than being rebuilt per call.
+_WARNED: dict[str, float] = {}
+
+#: Signatures seen on the most recent pass. A signature that stops recurring is
+#: forgotten, so if the condition comes back it is stated again rather than
+#: staying silent for the rest of the process's life.
+_ACTIVE: set[str] = set()
+
+
+def reset_warning_state() -> None:
+    """Forget which warnings have been stated. For tests and for `--once`."""
+    _WARNED.clear()
+    _ACTIVE.clear()
+
+
+def _warn_once(signature: Optional[str], message: str) -> None:
+    """State `message` when the condition is new, changed, or has gone stale.
+
+    Called once per pass with the signature of whatever is wrong this pass (or
+    None when nothing is), so it can drop conditions that have cleared.
+    """
+    if signature is None:
+        _WARNED.clear()
+        _ACTIVE.clear()
+        return
+    _ACTIVE.add(signature)
+    for stale in [sig for sig in _WARNED if sig not in _ACTIVE]:
+        del _WARNED[stale]
+    now = time.monotonic()
+    last = _WARNED.get(signature)
+    if last is not None and (now - last) < WARNING_REPEAT_SECONDS:
+        return
+    _WARNED[signature] = now
+    sys.stderr.write(message + "\n")
+    sys.stderr.flush()
+
 
 HWMON_GLOB = "/sys/class/hwmon/hwmon*"
 COOLING_DEVICE_GLOB = "/sys/class/thermal/cooling_device*"
@@ -205,11 +251,16 @@ def resolve_intents(
         dropped = sorted(off)
         off = []
         on.setdefault(1, 255)
-        sys.stderr.write(
+        _warn_once(
+            f"mixed:{dropped}:{sorted(on)}",
             f"fan_enforcer: shared EC cooling level cannot hold "
             f"{dropped} off while {sorted(on)} run; dropped the off request "
-            f"and kept cooling on (see ISS-010)\n"
+            f"and kept cooling on (see ISS-010)",
         )
+    else:
+        # Nothing unexpressible this pass: let a cleared condition be forgotten,
+        # so a recurrence is stated rather than silently suppressed forever.
+        _warn_once(None, "")
     return on, off, autos
 
 
