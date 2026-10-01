@@ -298,6 +298,33 @@ write sequence exist in both trees.
 | The CPU fan was silently switched off | duplicated write-order logic in two trees; `fan_enforcer.py` believed "off-fans last" preserved the CPU duty, `hardware.py` believed the same, and both were wrong (ISS-010) |
 | Drift between repo and live copy | the enforcer is vendored and installed by hand; nothing checks the two match |
 
+**Progress (2026-10-01).** Item 2 is **partly landed**; items 1, 3 and 4 are
+not, and the issue stays `open`.
+
+- **Item 2, the half that was a lie:** all six `fanctl` mutation surfaces
+  (`apply`, `off`, `max`, `auto`, `set`, `level`) wrote the EC and recorded
+  nothing, so the enforcer undid every one of them within 1.5 s while the
+  command reported success. `ctl._record_intent()` now records through
+  `intent.commit()` before the hardware write, and a partial mutation bases
+  untouched fans on recorded intent rather than a live pwm read (the bus makes a
+  stopped fan read 128, which would have commanded the grinding GPU fan back
+  on). CHG-014, commit `136397ee`. Note the new failure mode: `--execute` now
+  needs write access to the intent file, so an unprivileged caller gets exit 1
+  instead of a transient success.
+- **Item 4 is done for the installed copy, not the unit.** A gate resolves the
+  `ExecStart` from the unit and asserts `/usr/local/lib/fan-control/
+  fan_enforcer.py` is byte-identical to the checkout. That catches a stale
+  *install*; it does not yet stop the service running a *second implementation*
+  instead of the package, which is item 1.
+- **A mutation audit of the EC write path** (5 mutations: CPU-off refusal,
+  GPU-off compensation, enforcer on-set drop, `cur_state` ordering, `apply_fans`
+  order) went red on all 5, so the net under the thermal path is falsifiable. It
+  found the one weak spot — `apply_fans` write order had a single test that
+  could not distinguish "fan1 last among on-fans" from "index order" — now
+  covered by three tests.
+- **The live cutover (items 1 and 3) is held**, per the ordering note below.
+  Not started, and it should not be, until ISS-010 is settled.
+
 **Potential fix.** Make the enforcer a mode of the package rather than a
 standalone script: one `fan_control.enforce` module owning hwmon discovery, the
 level/duty write path, and the intent read, imported by both the service and

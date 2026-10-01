@@ -404,3 +404,58 @@
   `rpm`. `_desired_candidates()` order changed, so anything that depended on the
   legacy copy winning now reads the SSOT.
 - **related:** ISS-013, ISS-010, ISS-011
+
+## CHG-014 — a fanctl write the enforcer will not undo (ISS-011 item 2)
+
+- **scope:** `project` · **status:** `applied` · **kind:** `fix` · **date:** 2026-10-01
+- **subject:** `fix(fan_control): every fanctl mutation records intent before it touches the EC`
+- **how:**
+  - All six `fanctl` mutation surfaces (`apply`, `off`, `max`, `auto`, `set`,
+    `level`) wrote sysfs and recorded nothing, while `fan-enforcer.service`
+    re-applied the recorded intent every 1.5 s. Every one of them reported
+    success and the machine was back to the previous posture before the next
+    shell prompt — including `max all`, which `HARDWARE_NOTES.md` documents as
+    emergency cooling. Measured this session:
+    `apply --profile "Broken GPU Fan" --execute` → `applied: fan1 pwm=0
+    rpm=4500` exit 0; 1.5 s later `status` → `fan1 pwm=128` (the recorded
+    intent, not the profile).
+  - `ctl._record_intent()` records via `intent.commit()` **before** the hardware
+    write. If the record fails the EC is not touched and the command does not
+    claim it was (`EX_RUNTIME`). The recorded map is the *compensated* one, so
+    what is persisted is what the enforcer will hold.
+  - `_recorded_base()` replaces the live-pwm base in `_cmd_lowlevel`. The pwm
+    register is shared, so fan3 reads 128 on the bus while recorded off;
+    persisting a live read would have commanded the grinding GPU fan back on
+    for a fan the command never touched.
+  - Three tests close a coverage gap a mutation audit found in the *existing*
+    net: `hardware.apply_fans` write order had one test and could not tell
+    "fan1 last among on-fans" from "index order" (with fans 1 and 3 both
+    readings agree). Added fan1-last, all-on-precede-all-off, and the CPU-off
+    coercion backstop at the hardware layer.
+- **verify:**
+  - `./scripts/check.sh` → **all 8 gates passed, exit 0** (249 headless + 19 GUI
+    + 20 analysis + notebook + flake8 + 39 imports + mypy + shellcheck).
+  - **Mutation checks**, each turning the suite red with a named failure:
+    `_recorded_base` falls back to live pwm → 1; `apply` records intent after the
+    hw write → 1; dry-run also records intent → 1; low-level path drops the
+    intent record → 3; drop the "fan1 last" ordering key → 1 (with the *old*
+    order test still green, which is why the new ones were needed); zero
+    off-fans before on-fans → 2; drop the CPU-off coercion backstop → 1.
+  - A separate audit ran 5 further mutations over the EC write path (CPU-off
+    refusal, GPU-off compensation, enforcer on-set drop, `cur_state` ordering,
+    `apply_fans` order): all 5 red.
+  - Runtime, real module against a real file, no mocks: record writes the
+    enforcer's format; `{1:100,3:0}` records as `1=255`; CPU-off still refused;
+    a dry-run creates no intent file.
+- **reverse:** `fossil revert 136397ee` (or `fossil update` to the parent).
+  Reverting restores the old behaviour, in which a fanctl mutation is reverted
+  by the enforcer within 1.5 s. No host state changed by this commit.
+- **side_effects:** `fanctl apply --execute` now **requires write access to the
+  intent file** (root on this host, `/etc/fan-control/desired.json`). A caller
+  with hardware write access but not intent write access now gets exit 1
+  instead of a transient success — intended, but it is a new failure mode for
+  any script that ran `fanctl … --execute` unprivileged. Payloads gain
+  `intent_path`; dry-run is unchanged and still writes nothing. The low-level
+  commands now base untouched fans on recorded intent, so a fan with no recorded
+  intent still falls back to its live pwm.
+- **related:** ISS-011, ISS-010, ISS-013
