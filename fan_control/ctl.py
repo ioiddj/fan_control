@@ -144,26 +144,14 @@ def _desired_candidates() -> list[Path]:
 
     This used to be a second copy of this list, ordered the other way round,
     which made ``fanctl status`` name ``~/.config/fan_control/desired.json``
-    while the enforcer was pinned to ``/etc/fan-control/desired.json`` and
-    actively reading it. Reporting a file that is not in force is worse than
-    reporting none: it looks like evidence. ``intent`` owns the order, so
-    there is now exactly one list (ISS-011).
+    while the enforcer was pinned to ``FAN_DESIRED_STATE`` and actively
+    reading a different file. Reporting a file that is not in force is worse
+    than reporting none: it looks like evidence (ISS-013).
+
+    ``intent`` owns the order, so there is exactly one list (ISS-011). This
+    function exists only to keep one call site readable.
     """
-    return intent.candidates(path=None) if _intent_paths_agree() else [
-        DESIRED_PATH, USER_DESIRED_PATH
-    ]
-
-
-def _intent_paths_agree() -> bool:
-    """True when ctl and intent already name the same two files, in order.
-
-    Guards the delegation below against a caller that has monkeypatched the
-    module-level paths in tests without touching ``intent``'s own.
-    """
-    return (
-        intent.INTENT_PATH == DESIRED_PATH
-        and intent.LEGACY_PATH == USER_DESIRED_PATH
-    )
+    return intent.candidates(path=None)
 
 
 def _load_desired() -> Optional[dict[int, dict]]:

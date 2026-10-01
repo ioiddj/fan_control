@@ -610,7 +610,10 @@ is not analysable — `validate_dataset()` refuses it, and so should any consume
    `desired=/home/user/.config/fan_control/desired.json` — a file nothing writes
    any more. It looked like evidence of where intent came from. `intent.py`
    already had the order right, so there were two lists and only one was correct
-   (the duplication ISS-011 names).
+   (the duplication ISS-011 names). **A third copy was then found in
+   `panel_state.py`**, which hardcoded the legacy path for the Cinnamon panel's
+   display — so the panel showed intent the enforcer was not holding. All three
+   now resolve through `intent`.
 
 3. **An impossible rpm was reported as health.** `fan1_input` reads 7100-7300 rpm
    against a `fan1_max` of 3900; `fan3_input` has been observed above its own

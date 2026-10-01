@@ -39,13 +39,31 @@ def test_intent_candidates_put_ssot_before_legacy():
     assert order.index(str(intent.INTENT_PATH)) < order.index(str(intent.LEGACY_PATH))
 
 
-def test_ctl_candidate_order_matches_intent_ssot():
-    """ctl must not keep a second, differently-ordered copy of this list."""
+def test_ctl_candidate_order_matches_intent_ssot(monkeypatch, tmp_path):
+    """ctl must not keep a second, differently-ordered copy of this list.
+
+    Patches ``intent``'s own paths, so this exercises the live delegation
+    rather than any fallback branch -- a gate that a bypassable branch can
+    satisfy is not a gate.
+    """
+    ssot = tmp_path / "etc-desired.json"
+    legacy = tmp_path / "home-desired.json"
+    monkeypatch.setattr(intent, "INTENT_PATH", ssot)
+    monkeypatch.setattr(intent, "LEGACY_PATH", legacy)
+
     paths = [str(p) for p in ctl._desired_candidates()]
-    ssot = str(ctl.DESIRED_PATH)
-    legacy = str(ctl.USER_DESIRED_PATH)
-    if ssot != legacy:  # only meaningful when the two differ on this host
-        assert paths.index(ssot) < paths.index(legacy)
+    assert paths.index(str(ssot)) < paths.index(str(legacy))
+
+
+def test_ctl_does_not_hardcode_a_candidate_list():
+    """The order must come from intent, so ctl must not carry its own list.
+
+    A literal second list in ctl is the exact defect ISS-013 records, and it
+    can drift back in without failing anything else.
+    """
+    src = Path(ctl.__file__).read_text()
+    assert "[USER_DESIRED_PATH, DESIRED_PATH]" not in src
+    assert "[DESIRED_PATH, USER_DESIRED_PATH]" not in src
 
 
 def test_enforcer_info_names_the_ssot_when_both_exist(tmp_path, monkeypatch):
@@ -55,8 +73,8 @@ def test_enforcer_info_names_the_ssot_when_both_exist(tmp_path, monkeypatch):
     body = '{"version": 2, "fans": {"1": {"pwm": 128, "off": false, "auto": false}}}'
     ssot.write_text(body)
     legacy.write_text(body)
-    monkeypatch.setattr(ctl, "DESIRED_PATH", ssot)
-    monkeypatch.setattr(ctl, "USER_DESIRED_PATH", legacy)
+    monkeypatch.setattr(intent, "INTENT_PATH", ssot)
+    monkeypatch.setattr(intent, "LEGACY_PATH", legacy)
 
     info = ctl._enforcer_info()
     assert info["desired_path"] == str(ssot)
@@ -176,4 +194,70 @@ def test_status_json_clean_when_all_rpm_plausible(capsys):
     assert code == ctl.EX_OK
     data = json.loads(capsys.readouterr().out)
     assert data["rpm_unreliable"] is False
-    assert Path(data["enforcer"]["desired_path"]).name == "desired.json"
+    assert all(f["rpm_implausible"] is False for f in data["fans"])
+
+
+# ── the panel display had a third copy of the same list ─────────────────────
+
+def test_panel_reads_the_intent_file_in_force(tmp_path, monkeypatch):
+    """panel_state used to hardcode the legacy home file for display.
+
+    The panel therefore showed intent the enforcer was not holding, which is
+    part of why the control surface "did not work" while looking configured.
+    """
+    from fan_control import panel_state as ps
+
+    ssot = tmp_path / "etc-desired.json"
+    legacy = tmp_path / "home-desired.json"
+    ssot.write_text('{"fans": {}}')
+    legacy.write_text('{"fans": {}}')
+    monkeypatch.setattr(ps.intent, "INTENT_PATH", ssot)
+    monkeypatch.setattr(ps.intent, "LEGACY_PATH", legacy)
+
+    assert ps.desired_path() == ssot
+
+
+def test_panel_falls_back_to_ssot_when_neither_exists(tmp_path, monkeypatch):
+    """No candidate exists: name the SSOT rather than a path that may not."""
+    from fan_control import panel_state as ps
+
+    ssot = tmp_path / "etc-desired.json"
+    monkeypatch.setattr(ps.intent, "INTENT_PATH", ssot)
+    monkeypatch.setattr(ps.intent, "LEGACY_PATH", tmp_path / "gone.json")
+    assert ps.desired_path() == ssot
+
+
+def test_panel_state_consults_the_in_force_file(tmp_path, monkeypatch):
+    """Assert *which path* is read, not a value derived from it.
+
+    Two earlier drafts of this check were unfalsifiable in practice: one
+    asserted `desired_path()` in isolation (a mutation pointing
+    `collect_panel_state` straight back at the legacy file stayed green), and
+    one asserted a derived value, which a mutation stayed green on because it
+    read the *real* ~/.config file, whose contents happened to agree with the
+    fixture. Spying on the read makes it hermetic: any other path fails.
+    """
+    from fan_control import panel_state as ps
+
+    ssot = tmp_path / "etc-desired.json"
+    legacy = tmp_path / "home-desired.json"
+    ssot.write_text('{"fans": {}}')
+    legacy.write_text('{"fans": {}}')
+    monkeypatch.setattr(ps, "THERMAL_STATE_PATH", tmp_path / "none.json")
+    monkeypatch.setattr(ps.intent, "INTENT_PATH", ssot)
+    monkeypatch.setattr(ps.intent, "LEGACY_PATH", legacy)
+
+    asked: list[Path] = []
+    real_read_json = ps._read_json
+
+    def spy(path):
+        asked.append(Path(path))
+        return real_read_json(path)
+
+    monkeypatch.setattr(ps, "_read_json", spy)
+    ps.collect_panel_state(history_path=tmp_path / "h.json")
+
+    assert ssot in asked, f"panel did not read the in-force file; asked={asked}"
+    assert legacy not in asked, (
+        f"panel read the legacy home file, which the enforcer does not: {asked}"
+    )

@@ -115,7 +115,8 @@ def test_collect_panel_state_from_fixtures(
     _write_thermal(thermal)
     _write_desired(desired, gpu_off=True)
     monkeypatch.setattr(ps, "THERMAL_STATE_PATH", thermal)
-    monkeypatch.setattr(ps, "USER_DESIRED_PATH", desired)
+    monkeypatch.setattr(ps.intent, "INTENT_PATH", desired)
+    monkeypatch.setattr(ps.intent, "LEGACY_PATH", tmp_path / "no_legacy.json")
 
     state = ps.collect_panel_state(template="{cpu}°{unit} {level}", unit="c", history_path=hist)
     assert state.level == 2
@@ -130,7 +131,8 @@ def test_collect_panel_state_degraded_missing_thermal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(ps, "THERMAL_STATE_PATH", tmp_path / "nope.json")
-    monkeypatch.setattr(ps, "USER_DESIRED_PATH", tmp_path / "no_desired.json")
+    monkeypatch.setattr(ps.intent, "INTENT_PATH", tmp_path / "no_desired.json")
+    monkeypatch.setattr(ps.intent, "LEGACY_PATH", tmp_path / "no_legacy.json")
     state = ps.collect_panel_state(history_path=tmp_path / "h.json")
     assert state.level == 0
     assert state.health == "gray"

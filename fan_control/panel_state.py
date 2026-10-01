@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from . import intent
+
 from fan_control.label_format import (
     DEFAULT_LABEL_TEMPLATE,
     c_to_display,
@@ -25,7 +27,18 @@ from fan_control.label_format import (
 THERMAL_STATE_PATH = Path("/tmp/thermal_guard_state.json")
 GRIND_STATE_PATH = Path("/tmp/grind_detect_state.json")
 DEFAULT_HISTORY_PATH = Path("/tmp/fan_control_trend.json")
-USER_DESIRED_PATH = Path.home() / ".config" / "fan_control" / "desired.json"
+
+
+def desired_path() -> Path:
+    """The intent file actually in force, for display purposes.
+
+    This used to be a third copy of the candidate list, hardcoded to the
+    legacy home file -- the one ``fan-enforcer.service`` does not read. The
+    panel therefore showed intent the machine was not holding. ``intent``
+    owns the order now (ISS-013).
+    """
+    return intent.active_path() or intent.INTENT_PATH
+
 
 HISTORY_MAX = 30
 DEFAULT_MAX_RPM = 8000
@@ -152,7 +165,7 @@ def collect_panel_state(
     hist_path = history_path or DEFAULT_HISTORY_PATH
     thermal = _read_json(THERMAL_STATE_PATH)
     grind = _read_json(GRIND_STATE_PATH)
-    desired = _read_json(USER_DESIRED_PATH)
+    desired = _read_json(desired_path())
 
     pkg_c: float | None = None
     gpu_c: float | None = None

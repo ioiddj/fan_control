@@ -351,7 +351,9 @@
     trips the flag.
   - `ctl._desired_candidates()` delegates to `intent.candidates()` instead of
     keeping a second, inversely-ordered copy. `status` therefore names
-    `/etc/fan-control/desired.json`, the file the unit pins.
+    `/etc/fan-control/desired.json`, the file the unit pins. A **third** copy in
+    `panel_state.py`, which hardcoded the legacy path for the Cinnamon panel's
+    display, is replaced by `panel_state.desired_path()`.
   - `cmd_status` carries `rpm_max` / `rpm_implausible` per fan plus a top-level
     `rpm_unreliable`, prints `IMPLAUSIBLE` in place of a bare number, and emits an
     explicit warning pointing at `cooling_device cur_state` as the trustworthy
@@ -366,18 +368,30 @@
 - **reverse:**
   `fossil revert` this check-in, then
   `sudo ./scripts/install.sh` to redeploy the previous enforcer, and
-  `sudo systemctl restart fan-enforcer.service`. The intent file is untouched by
-  this change; the posture change made in the same session is CHG-014.
+  `sudo systemctl restart fan-enforcer.service`. This check-in does not touch the
+  intent file; the live posture change made in the same session is recorded in the
+  **host** log as `~/CHANGES.md` **CHG-152**, which carries its own revert steps.
 - **verify:**
   - `./scripts/check.sh` → **all gates passed (8 checked), exit 0** — 235 headless +
     19 GUI + 20 analysis + notebook + flake8 + 39-module import check + mypy +
     shellcheck.
-  - New: `tests/test_status_honesty.py` (11 tests) and 3 rate-limit tests in
+  - New: `tests/test_status_honesty.py` (15 tests) and 3 rate-limit tests in
     `tests/test_shared_level.py`. Both were red before implementation — verified
     via `pytest` (`10 failed, 1 passed`) and via the editor's type checker, which
     rejected `rpm_max` / `rpm_implausible` as unknown attributes.
   - The install-contract gate earned its place immediately: it failed on first run
     against the pre-reinstall tree, then passed after `install.sh`.
+  - **Mutation checks** (a gate that cannot fail is not a gate). Reintroducing the
+    inverted candidate list in `ctl` → 3 named failures. Pointing
+    `panel_state.collect_panel_state` back at the legacy home file → 1 named
+    failure. `WARNING_REPEAT_SECONDS = 0` → 2 named failures. Dropping
+    `rpm_implausible` → 4 named failures.
+  - Two earlier drafts of the panel check were unfalsifiable and were replaced:
+    one asserted `desired_path()` in isolation (the call-site mutation stayed
+    green), the other asserted a derived value and stayed green because the
+    mutation read the *real* `~/.config` file, whose contents happened to agree
+    with the fixture. The shipped test spies on `_read_json` and asserts which
+    path is consulted, which is hermetic.
   - Runtime, measured this session: `fanctl status` prints
     `fan1 4300 rpm IMPLAUSIBLE (rpm_max=3900)` plus the warning, and
     `desired=/etc/fan-control/desired.json`.
