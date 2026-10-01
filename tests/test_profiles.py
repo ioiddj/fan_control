@@ -169,6 +169,58 @@ def test_apply_fans_all_off_writes_zero():
     assert any(c.args[2] == 0 for c in level.call_args_list)
 
 
+# Two independent order invariants on the EC write path. `hardware.py` had a
+# single order test, and it could not tell "fan1 is written last among on-fans"
+# from "fans are written in index order": with only fans 1 and 3 both readings
+# agree. On a shared bus the last write wins, so if fan1's duty is not last the
+# GPU fan's duty silently becomes the CPU's cooling. A merge of the enforcer
+# into this tree could drop that ordering while leaving the old test green.
+
+def _pwm_order():
+    with patch.object(hardware, "set_manual", return_value=True), patch.object(
+        hardware, "set_pwm", return_value=True
+    ) as pwm, patch.object(hardware, "set_fan_level", return_value=True), \
+         patch.object(hardware, "set_auto", return_value=True):
+        hardware.apply_fans("/fake", {1: 128, 3: 255, 5: 200})
+    return [(c.args[1], c.args[2]) for c in pwm.call_args_list]
+
+
+def test_cpu_fan_is_written_last_among_on_fans():
+    """The CPU duty must land last, since the last write wins the shared bus."""
+    order = _pwm_order()
+    assert order, "no pwm writes recorded"
+    assert order[-1][0] == 1, f"fan1 not last among on-fans: {order}"
+    assert order[-1][1] == 128
+
+
+def test_all_on_fans_are_written_before_any_off_fan():
+    """Ordering, asserted from the fan side rather than the call index."""
+    with patch.object(hardware, "set_manual", return_value=True), patch.object(
+        hardware, "set_pwm", return_value=True
+    ) as pwm, patch.object(hardware, "set_fan_level", return_value=True):
+        assert hardware.apply_fans("/fake", {1: 255, 3: 0, 5: 0}) is True
+    writes = [(c.args[1], c.args[2]) for c in pwm.call_args_list]
+    first_zero = next(n for n, (_, duty) in enumerate(writes) if duty == 0)
+    last_on = max(n for n, (_, duty) in enumerate(writes) if duty > 0)
+    assert last_on < first_zero, (
+        f"an off-fan was zeroed before an on-fan was driven: {writes}")
+
+
+def test_apply_fans_coerces_cpu_off_when_another_fan_stays_on():
+    """Called directly with a CPU-off map, apply_fans must not zero fan1.
+
+    The CLI refuses this earlier; this pins the hardware-level backstop so a
+    caller that bypasses the CLI still cannot switch the CPU fan off.
+    """
+    with patch.object(hardware, "set_manual", return_value=True), patch.object(
+        hardware, "set_pwm", return_value=True
+    ) as pwm, patch.object(hardware, "set_fan_level", return_value=True):
+        assert hardware.apply_fans("/fake", {1: 0, 3: 255}) is True
+    written = {(c.args[1], c.args[2]) for c in pwm.call_args_list}
+    assert (1, 0) not in written, f"CPU fan was zeroed: {sorted(written)}"
+    assert any(i == 1 and duty > 0 for i, duty in written), written
+
+
 def test_set_fan_off_refuses_when_other_fan_running(tmp_path):
     """Shared PWM: refuse fan3-off while fan1 is still spinning."""
     (tmp_path / "fan1_input").write_text("7400")

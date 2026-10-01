@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from fan_control import ctl, hardware
+from fan_control import ctl, hardware, intent
 
 # Keep --execute tests out of the real operator log.
 os.environ.setdefault("FANCTL_LOG", str(Path("/tmp/fanctl-test.log")))
@@ -370,3 +370,152 @@ def test_plan_shared_gpu_off_zero_after_on():
     assert "pwm=0" in plan["fans"]["3"]
     assert plan["mode"] == "cpu-max+gpu-off"
     assert plan["shared_pwm"] == 255
+
+
+# ── intent persistence: a write the enforcer does not undo (ISS-011 item 2) ──
+#
+# `fanctl apply --execute` wrote the EC once and recorded nothing. The running
+# enforcer re-applies the recorded intent every 1.5 s, so the command reported
+# "applied:" and the machine returned to the previous posture before the next
+# shell prompt. Every mutation surface had the same defect, including
+# `max all`, which HARDWARE_NOTES documents as emergency cooling.
+
+@pytest.fixture
+def intent_file(tmp_path, monkeypatch):
+    """Point the intent SSOT at a temp file and pre-seed recorded intent."""
+    target = tmp_path / "desired.json"
+    monkeypatch.setattr(intent, "INTENT_PATH", target)
+    monkeypatch.delenv("FAN_DESIRED_STATE", raising=False)
+    return target
+
+
+def _seed(target: Path, fans: dict) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"version": 2, "fans": fans}))
+
+
+def _recorded(target: Path) -> dict:
+    return json.loads(target.read_text())["fans"]
+
+
+def _apply_state():
+    return hardware.SystemState(
+        hwmon_path="/fake",
+        fans=[hardware.FanState(index=1, label="Processor Fan", rpm=7300,
+                                pwm=255, pwm_enable=1),
+              hardware.FanState(index=3, label="Video Fan", rpm=0,
+                                pwm=128, pwm_enable=1)],
+        temperatures={"coretopt/Package id 0": 80.0},
+        module_loaded=True,
+    )
+
+
+def test_apply_execute_records_intent_the_enforcer_will_hold(capsys, intent_file):
+    """The recorded intent must be the compensated map, not the request."""
+    _seed(intent_file, {"1": {"pwm": 128, "off": False, "auto": False},
+                        "3": {"pwm": 0, "off": True, "auto": False}})
+    with patch.object(hardware, "discover", return_value=_apply_state()), \
+         patch.object(hardware, "apply_fans", return_value=True), \
+         patch.object(ctl.time, "sleep"):
+        code = ctl.main(["apply", "--profile", "Broken GPU Fan",
+                         "--execute", "--json"])
+    assert code == ctl.EX_OK
+    got = _recorded(intent_file)
+    assert got["1"] == {"pwm": 255, "off": False, "auto": False}
+    assert got["3"] == {"pwm": 0, "off": True, "auto": False}
+    data = json.loads(capsys.readouterr().out)
+    assert data["intent_path"] == str(intent_file)
+
+
+def test_apply_execute_will_not_touch_hardware_if_intent_cannot_be_recorded(
+        capsys, intent_file):
+    """A write that cannot be held must not happen, and must not claim it did."""
+    with patch.object(hardware, "discover", return_value=_apply_state()), \
+         patch.object(hardware, "apply_fans", return_value=True) as apply, \
+         patch.object(intent, "save", side_effect=OSError("read-only fs")):
+        code = ctl.main(["apply", "--profile", "Broken GPU Fan",
+                         "--execute", "--json"])
+    assert code == ctl.EX_RUNTIME
+    apply.assert_not_called()
+    out = capsys.readouterr().out
+    # Nothing on stdout may assert a successful write.
+    assert "executed" not in out, out
+    assert '"ok": true' not in out
+
+
+def test_apply_dry_run_records_no_intent(capsys, intent_file):
+    """Dry-run stays a preview: it must not write intent either."""
+    with patch.object(hardware, "discover", return_value=_apply_state()), \
+         patch.object(hardware, "apply_fans", return_value=True) as apply:
+        code = ctl.main(["apply", "--profile", "Broken GPU Fan", "--json"])
+    assert code == ctl.EX_OK
+    apply.assert_not_called()
+    assert not intent_file.exists()
+
+
+def test_max_execute_records_intent(capsys, intent_file):
+    """`max all` is documented emergency cooling; it has to actually hold."""
+    _seed(intent_file, {"1": {"pwm": 128, "off": False, "auto": False},
+                        "3": {"pwm": 0, "off": True, "auto": False}})
+    with patch.object(hardware, "discover", return_value=_healthy_state()), \
+         patch.object(hardware, "apply_fans", return_value=True), \
+         patch.object(ctl.time, "sleep"):
+        code = ctl.main(["max", "all", "--execute", "--json"])
+    assert code == ctl.EX_OK
+    got = _recorded(intent_file)
+    assert got["1"]["pwm"] == 255
+    assert got["3"]["pwm"] == 255
+    assert got["3"]["off"] is False
+
+
+def test_unmutated_fan_keeps_recorded_intent_not_live_pwm(capsys, intent_file):
+    """Live pwm cannot distinguish "off" from a duty on the shared bus.
+
+    On this unit fan3 reads pwm=128 on the bus while it is recorded off. Base
+    the map on recorded intent, or `max left` would persist 128 for fan3 and
+    command the grinding fan back on -- a mutation aimed at fan1 resurrecting
+    fan3. The seed must disagree with the correct answer (fan1 128 vs the 255
+    that must be recorded), so the assertion cannot pass on the seed alone.
+    """
+    _seed(intent_file, {"1": {"pwm": 128, "off": False, "auto": False},
+                        "3": {"pwm": 0, "off": True, "auto": False}})
+    # Same posture the live box reports: fan3 stopped, pwm still reads 128.
+    state = hardware.SystemState(
+        hwmon_path="/fake",
+        fans=[hardware.FanState(index=1, label="Processor Fan", rpm=4300,
+                                pwm=128, pwm_enable=1),
+              hardware.FanState(index=3, label="Video Fan", rpm=0,
+                                pwm=128, pwm_enable=1)],
+        module_loaded=True,
+    )
+    with patch.object(hardware, "discover", return_value=state), \
+         patch.object(hardware, "apply_fans", return_value=True), \
+         patch.object(ctl.time, "sleep"):
+        code = ctl.main(["max", "left", "--execute", "--json"])
+    assert code == ctl.EX_OK
+    got = _recorded(intent_file)
+    assert got["1"]["pwm"] == 255, "fan1 was not mutated"
+    assert got["3"]["off"] is True, "GPU fan resurrected from the live pwm read"
+    assert got["3"]["pwm"] == 0
+
+
+def test_off_gpu_records_compensated_cpu_max(capsys, intent_file):
+    """Holding the GPU fan off must record CPU max, per the safety rule."""
+    _seed(intent_file, {"1": {"pwm": 128, "off": False, "auto": False},
+                        "3": {"pwm": 255, "off": False, "auto": False}})
+    state = hardware.SystemState(
+        hwmon_path="/fake",
+        fans=[hardware.FanState(index=1, label="Processor Fan", rpm=4300,
+                                pwm=128, pwm_enable=1),
+              hardware.FanState(index=3, label="Video Fan", rpm=4800,
+                                pwm=255, pwm_enable=1)],
+        module_loaded=True,
+    )
+    with patch.object(hardware, "discover", return_value=state), \
+         patch.object(hardware, "apply_fans", return_value=True), \
+         patch.object(ctl.time, "sleep"):
+        code = ctl.main(["off", "right", "--execute", "--json"])
+    assert code == ctl.EX_OK
+    got = _recorded(intent_file)
+    assert got["1"]["pwm"] == 255, "CPU fan not compensated in recorded intent"
+    assert got["3"]["off"] is True

@@ -238,6 +238,45 @@ def _safety(fans: dict[int, int]) -> tuple[dict[int, int], list[str], Optional[s
     return config.check_profile_safety(fans)
 
 
+def _record_intent(fans: dict[int, int]) -> tuple[bool, str]:
+    """Persist intent, returning (ok, path-or-error).
+
+    Intent is the SSOT and the enforcer is the enforcement loop, so a mutation
+    that is not recorded is undone within 1.5 s by a service that is already
+    running. Recording *before* the hardware write is deliberate: it makes the
+    safe failure the likely one. If the record fails we have not touched the
+    EC, and if the hardware write then fails the enforcer still converges on
+    the recorded intent.
+
+    `intent.commit` re-runs the safety policy and stores the compensated map,
+    so what is persisted is what the enforcer will actually hold.
+    """
+    try:
+        intent.commit(fans)
+    except intent.IntentRefused as exc:
+        return False, f"intent refused by safety policy: {exc}"
+    except OSError as exc:
+        return False, f"cannot record intent ({exc}); refusing to write unholdable duty"
+    # commit() returns the stored intents, not the path; ask intent where it
+    # landed rather than keeping a second notion of the location here.
+    return True, str(intent.active_path())
+
+
+def _recorded_base(live: dict[int, int]) -> dict[int, int]:
+    """Base map for a partial mutation: recorded intent, live pwm as fallback.
+
+    The pwm register is shared, so a stopped fan still reads the bus value --
+    on this unit fan3 reads 128 while recorded off. Building the map from live
+    reads would persist that 128 for a fan the command never touched and
+    command the grinding fan back on, so recorded intent wins where it exists.
+    """
+    try:
+        recorded = intent.to_map(intent.load())
+    except Exception:  # noqa: BLE001 — a corrupt file must not block a command
+        recorded = {}
+    return {idx: recorded.get(idx, duty) for idx, duty in live.items()}
+
+
 def _plan_shared(fans: dict[int, int]) -> dict[str, Any]:
     """What apply_fans would write, without touching hardware."""
     on = {i: v for i, v in fans.items() if v > 0}
@@ -621,6 +660,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if not state.hwmon_path:
         return _die("dell_smm_hwmon not loaded (sudo modprobe dell_smm_hwmon force=1)")
 
+    # Record intent first, and record the *compensated* map -- the same one
+    # about to be written. Recording the request instead would let the enforcer
+    # converge on a duty the safety policy has already replaced.
+    recorded_ok, intent_path = _record_intent(fans)
+    if not recorded_ok:
+        return _die(intent_path, EX_RUNTIME)
+
     ok = hardware.apply_fans(state.hwmon_path, fans)
     payload["write_ok"] = ok
     if not ok:
@@ -634,6 +680,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
         for f in state2.fans
     ]
     payload["after"] = after
+    payload["intent_path"] = intent_path
 
     def text_done(_d: Any) -> None:
         print("applied:")
@@ -642,9 +689,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
         for row in after:
             print(f"  fan{row['index']}: pwm={row['pwm']} rpm={row['rpm']} "
                   f"level={row['level']}")
+        print(f"  intent recorded: {intent_path} (enforcer will hold this)")
 
     _emit(payload, bool(args.json), text_done)
-    _log(f"apply execute fans={fans_out} ok={ok}")
+    _log(f"apply execute fans={fans_out} ok={ok} intent={intent_path}")
     return EX_OK
 
 
@@ -830,8 +878,9 @@ def _cmd_lowlevel(args: argparse.Namespace, kind: str) -> int:
         return _die(str(e), EX_USAGE)
 
     # Build intent map starting from auto (-1) for unspecified fans? No —
-    # only mutate targets; leave others as current pwm (read live).
-    fans: dict[int, int] = {f.index: f.pwm for f in state.fans}
+    # only mutate targets; leave others as recorded intent, because a live pwm
+    # read cannot distinguish a stopped fan from a duty on the shared bus.
+    fans: dict[int, int] = _recorded_base({f.index: f.pwm for f in state.fans})
     if kind == "off":
         for i in targets:
             fans[i] = 0
@@ -867,6 +916,11 @@ def _cmd_lowlevel(args: argparse.Namespace, kind: str) -> int:
                 f"on fans {targets}"
             ))
             return EX_OK
+        # Same contract as apply: hold what you write, or do not write it.
+        recorded_ok, intent_path = _record_intent(check)
+        if not recorded_ok:
+            return _die(intent_path, EX_RUNTIME)
+        payload["intent_path"] = intent_path
         for i in targets:
             try:
                 hardware.set_fan_level(state.hwmon_path, i, lvl)
@@ -906,6 +960,10 @@ def _cmd_lowlevel(args: argparse.Namespace, kind: str) -> int:
             print(f"  plan: {plan}")
         _emit(payload, bool(args.json), text)
         return EX_OK
+    recorded_ok, intent_path = _record_intent(fans_adj)
+    if not recorded_ok:
+        return _die(intent_path, EX_RUNTIME)
+    payload["intent_path"] = intent_path
     ok = hardware.apply_fans(state.hwmon_path, fans_adj)
     if not ok:
         return _die("write failed (permission? try sudo)", EX_RUNTIME)
@@ -917,7 +975,7 @@ def _cmd_lowlevel(args: argparse.Namespace, kind: str) -> int:
     ]
     _emit(payload, bool(args.json),
           lambda _d: print(payload["after"]))
-    _log(f"{kind} execute fans={fans_adj}")
+    _log(f"{kind} execute fans={fans_adj} intent={intent_path}")
     return EX_OK
 
 
