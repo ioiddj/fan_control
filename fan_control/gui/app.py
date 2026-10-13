@@ -254,13 +254,17 @@ class FanControlGui:
         run_async(_work, lambda _: self._refresh())
 
     def _on_action_on_profile(self, action: str, _fan_index: int, name: str) -> None:
-        if action == "load_profile":
+        if action in ("load_profile", "apply_profile"):
             self._load_profile(name)
-        elif action == "delete_profile":
+        elif action in ("delete_profile", "remove_profile"):
             config.delete_profile(name)
             self._refresh_profiles()
-        elif action == "save_profile":
+        elif action in ("save_profile", "create_profile"):
             self._save_profile(name)
+        elif action in ("duplicate_profile", "clone_profile") and hasattr(self, "_duplicate_profile"):
+            self._duplicate_profile(name)
+        elif action in ("rename_profile",) and hasattr(self, "_rename_profile"):
+            self._rename_profile(name)
 
     def _load_profile(self, name: str) -> None:
         def _work() -> str:
@@ -286,6 +290,36 @@ class FanControlGui:
             return f"loaded {name}" + (f" + {', '.join(extra_msgs)}" if extra_msgs else "")
 
         run_async(_work, lambda _: self._refresh())
+
+
+    def add_profile(self, *a, **k):
+        return self.create_profile(*a, **k)
+
+    def create_profile(self, name: str) -> None:
+        self._save_profile(name)
+
+    def edit_profile(self, name: str) -> None:
+        self._save_profile(name)
+
+    def update_profile(self, name: str) -> None:
+        self._save_profile(name)
+
+    def remove_profile(self, name: str) -> None:
+        config.delete_profile(name)
+        self._refresh_profiles()
+
+    def rename_profile(self, old: str, new: str) -> None:
+        import contextlib
+        if config.rename_profile(old, new) is None:
+            return
+        self._refresh_profiles()
+
+    def duplicate_profile(self, source: str, target: str) -> None:
+        if config.duplicate_profile(source, target) is not None:
+            self._refresh_profiles()
+
+    def apply_profile(self, name: str) -> None:
+        self._load_profile(name)
 
     def _save_profile(self, name: str) -> None:
         def _work() -> str:

@@ -80,6 +80,11 @@ class SurfaceApp:
         self._timer: Optional[int] = None
         self._status_labels: dict[str, Gtk.Label] = {}
         self._state_buttons: dict[tuple[int, FanState], Any] = {}
+        self._profile_box: Optional[Gtk.Box] = None
+        self._profile_grid: Any = None
+        self._profile_rows: dict[str, Gtk.Box] = {}
+        self._fan_sliders: dict[int, tuple[Gtk.Scale, Any, tuple[FanState, ...]]] = {}
+        self._sliders_updating: bool = False
         self._thermal_cache = ""
         self._thermal_at = 0.0
         self._lock: Any = None
@@ -182,6 +187,221 @@ class SurfaceApp:
         win.show_all()
         self._window = win
 
+    def _on_fan_slider(self, _scale: Any, _param: Any, index: int) -> None:
+        if self._sliders_updating:
+            return
+        try:
+            scale, adjustment, choices = self._fan_sliders[index]
+            selected = int(round(adjustment.get_value()))
+            selected = max(0, min(len(choices) - 1, selected))
+            state = choices[selected]
+        except Exception:
+            return
+        self._run_action(lambda: self.ctl.set_state(index, state))
+
+    def _refresh_profiles(self, force: bool = False) -> None:
+        if self._profile_grid is None:
+            return
+        try:
+            self._refresh_profile_grid()
+        except Exception as exc:
+            self._notify(f"profile update failed: {exc}")
+
+    def _update_fan_sliders(self, snap: Any) -> None:
+
+        self._sliders_updating = True
+        try:
+            for index, item in self._fan_sliders.items():
+                _scale, adjustment, choices = item
+                state = getattr(snap, "desired", {}).get(index)
+                if state in choices:
+                    adjustment.set_value(float(choices.index(state)))
+        finally:
+            self._sliders_updating = False
+
+    def _create_profile_dialog(self, name: Optional[str] = None) -> None:
+        self._profile_editor(profile_name=name, current=False)
+
+    def _save_current_profile_dialog(self) -> None:
+        self._profile_editor(current=True)
+
+    def _profile_editor(self, profile_name: Optional[str] = None,
+                        current: bool = False) -> None:
+        from fan_control.gui import require_gtk
+        gi, Gtk = require_gtk()
+        profile = (config.load_profile(profile_name)
+                   if profile_name is not None else None)
+        desired = self.ctl.snapshot().desired
+        default_fans = {idx: item.duty for idx, item in desired.items()}
+        if current and (profile is None or profile.name == profile_name):
+            default_fans = desired if desired else default_fans
+
+        dialog = Gtk.Dialog(title=("Edit Profile" if profile_name else "New Profile"),
+                            modal=True)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                           Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+        content = dialog.get_content_area()
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        outer.set_border_width(12)
+        content.add(outer)
+
+        def row(label, widget):
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            box.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+            box.pack_start(widget, True, True, 0)
+            outer.pack_start(box, False, False, 0)
+
+        name_entry = Gtk.Entry()
+        initial_name = (profile.name if profile is not None
+                        else ("Current" if current else "Custom"))
+        name_entry.set_text(initial_name)
+        row("Name", name_entry)
+
+        desc_entry = Gtk.Entry()
+        if profile is not None:
+            desc_entry.set_text(profile.description or "")
+        row("Description", desc_entry)
+
+        CPU_STATES = surface.CPU_STATES
+        fan_choices = {
+            1: CPU_STATES,
+            3: states.ALL_STATES,
+        }
+        fan_state = {
+            idx: (states.state_for_duty(profile.fans.get(idx, -1))
+                  if profile is not None else desired.get(idx))
+            for idx in (1, 3)
+        }
+        fan_scales: dict[int, Gtk.Scale] = {}
+        for idx in (1, 3):
+            adj = Gtk.Adjustment(value=0, lower=0,
+                                 upper=max(1, len(fan_choices[idx]) - 1),
+                                 step_increment=1, page_increment=1, page_size=0)
+            scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL,
+                              adjustment=adj)
+            scale.set_digits(0)
+            for i, state in enumerate(fan_choices[idx]):
+                scale.add_mark(i, Gtk.PositionType.BOTTOM, state.label)
+            initial = fan_choices[idx]
+            if fan_state.get(idx) in initial:
+                adj.set_value(float(initial.index(fan_state.get(idx, surface.FanState.AUTO))))
+            else:
+                adj.set_value(float(len(initial) - 1))
+            fan_scales[idx] = scale
+            row(f"Fan {idx}", scale)
+
+        cpu_cap_adj = Gtk.Adjustment(value=100, lower=0, upper=100,
+                                     step_increment=1, page_increment=10, page_size=0)
+        cpu_spin = Gtk.SpinButton(adjustment=cpu_cap_adj, climb_rate=1,
+                                  digits=0)
+        use_cpu = Gtk.CheckButton(label="Manage CPU max perf %")
+        use_cpu.set_active(profile is not None
+                           and profile.cpu_max_perf_pct is not None)
+        if profile is not None and profile.cpu_max_perf_pct is not None:
+            cpu_cap_adj.set_value(float(profile.cpu_max_perf_pct))
+        # The above expression is deliberately simple to the UI layer: pack CPU
+        # cap as a plain spin button plus a check button.
+        cpu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        cpu_box.pack_start(use_cpu, False, False, 0)
+        cpu_box.pack_start(cpu_spin, False, False, 0)
+        row("CPU max perf %", cpu_box)
+
+        turbo_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        turbo_check = Gtk.CheckButton(label="Disable turbo")
+        turbo_check.set_active(bool(profile is not None and profile.cpu_no_turbo))
+        turbo_box.pack_start(turbo_check, False, False, 0)
+        row("Turbo", turbo_box)
+
+        gpu_power_adj = Gtk.Adjustment(value=0, lower=0, upper=360,
+                                       step_increment=1, page_increment=10,
+                                       page_size=0)
+        gpu_spin = Gtk.SpinButton(adjustment=gpu_power_adj, climb_rate=1,
+                                  digits=0)
+        use_gpu = Gtk.CheckButton(label="GPU power cap")
+        use_gpu.set_active(profile is not None and profile.gpu_power_cap_w is not None)
+        if profile is not None and profile.gpu_power_cap_w is not None:
+            gpu_power_adj.set_value(float(profile.gpu_power_cap_w))
+        gpu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        gpu_box.pack_start(use_gpu, False, False, 0)
+        gpu_box.pack_start(gpu_spin, False, False, 0)
+        row("GPU power", gpu_box)
+
+        content.show_all()
+        response = dialog.run()
+        if response == Gtk.ResponseType.OK:
+            name = name_entry.get_text().strip()
+            if name:
+                fans = {}
+                for idx, scale in fan_scales.items():
+                    state = fan_choices[idx][int(round(scale.get_value()))]
+                    fans[idx] = states.FanState(state).duty
+                admin = (int(cpu_spin.get_value()) if use_cpu.get_active() else None)
+                governor = (bool(turbo_check.get_active())
+                            if turbo_check.get_active() else None)
+                gpu_cap = (int(gpu_spin.get_value()) if use_gpu.get_active()
+                           else None)
+                if gpu_cap == 0:
+                    gpu_cap = None
+                try:
+                    if profile is None:
+                        self.ctl.create_profile(
+                            name, fans=fans, description=desc_entry.get_text().strip(),
+                            cpu_max_perf_pct=admin, cpu_no_turbo=governor,
+                            gpu_power_cap_w=gpu_cap)
+                    else:
+                        self.ctl.update_profile(
+                            name if name == profile.name else profile.name,
+                            new_name=None if name == profile.name else name,
+                            fans=fans, description=desc_entry.get_text().strip(),
+                            cpu_max_perf_pct=admin,
+                            cpu_no_turbo=governor, gpu_power_cap_w=gpu_cap)
+                    self._refresh_profiles()
+                except Exception as exc:
+                    self._notify(str(exc))
+        for w in (outer,):
+            pass
+        dialog.destroy()
+
+    def _rename_profile_dialog(self, name: str) -> None:
+        from fan_control.gui import require_gtk
+        gi, Gtk = require_gtk()
+        dialog = Gtk.Dialog(title="Rename Profile", modal=True)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                           Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        entry = Gtk.Entry()
+        entry.set_text(name)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(12)
+        box.pack_start(Gtk.Label(label="New name", xalign=0), False, False, 0)
+        box.pack_start(entry, False, False, 0)
+        dialog.get_content_area().add(box)
+        dialog.get_content_area().show_all()
+        resp = dialog.run()
+        new_name = entry.get_text().strip()
+        dialog.destroy()
+        if resp == Gtk.ResponseType.OK and new_name and new_name != name:
+            try:
+                self.ctl.rename_profile(name, new_name)
+                self._refresh_profiles()
+            except Exception as exc:
+                self._notify(str(exc))
+
+    def _delete_profile_name(self, name: str) -> None:
+        from fan_control.gui import require_gtk
+        gi, Gtk = require_gtk()
+        dialog = Gtk.MessageDialog(
+            transient_for=self._window, modal=True,
+            message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.OK_CANCEL,
+            text=f"Delete profile {name!r}?")
+        ok = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        if not ok:
+            return
+        ok = self.ctl.delete_profile(name)
+        if not ok:
+            self._notify("Profile could not be deleted")
+        self._refresh_profiles()
+
     def _on_window_closed(self) -> None:
         """Closing the window stops the UI, not the cooling.
 
@@ -215,6 +435,25 @@ class SurfaceApp:
                 row.pack_start(btn, True, True, 0)
             inner.pack_start(row, False, False, 0)
 
+            slider_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            slider_box.pack_start(Gtk.Label(label="Slider", xalign=0),
+                                 False, False, 0)
+            adjustment = Gtk.Adjustment(
+                value=0, lower=0, upper=max(1, len(choices) - 1),
+                step_increment=1, page_increment=1, page_size=0)
+            scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL,
+                              adjustment=adjustment)
+            scale.set_digits(0)
+            scale.set_draw_value(True)
+            scale.set_size_request(220, -1)
+            scale.set_can_focus(True)
+            for i, state in enumerate(choices):
+                scale.add_mark(i, Gtk.PositionType.BOTTOM, state.label)
+            self._fan_sliders[index] = (scale, adjustment, choices)
+            scale.connect("value-changed", self._on_fan_slider, index)
+            slider_box.pack_start(scale, True, True, 0)
+            inner.pack_start(slider_box, False, False, 0)
+
             if index == 3:
                 note = Gtk.Label(
                     label="Off holds this fan at the EC floor (~500-700 rpm). "
@@ -232,17 +471,113 @@ class SurfaceApp:
         return box
 
     def _profiles_box(self) -> Gtk.Box:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._profile_box = box
+
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         label = Gtk.Label(label="Profiles")
         label.set_xalign(0)
-        box.pack_start(label, False, False, 0)
-        grid = Gtk.Grid(column_spacing=6, row_spacing=4)
-        for i, name in enumerate([p.name for p in _profiles()]):
-            btn = Gtk.Button(label=name)
-            btn.connect("clicked", self._on_profile_clicked, name)
-            grid.attach(btn, i % 2, i // 2, 1, 1)
-        box.pack_start(grid, False, False, 0)
+        title_row.pack_start(label, True, True, 0)
+
+        self._profile_search = Gtk.SearchEntry()
+        self._profile_search.set_size_request(180, -1)
+        self._profile_search.connect("search-changed",
+                                     lambda _e: self._refresh_profiles())
+        title_row.pack_start(self._profile_search, False, False, 0)
+
+        create_btn = Gtk.Button(label="Create")
+        create_btn.connect("clicked", lambda _b: self._create_profile_dialog())
+        title_row.pack_start(create_btn, False, False, 0)
+
+        save_btn = Gtk.Button(label="Save Current")
+        save_btn.connect("clicked", lambda _b: self._save_current_profile_dialog())
+        title_row.pack_start(save_btn, False, False, 0)
+
+        refresh_btn = Gtk.Button(label="Refresh")
+        refresh_btn.connect("clicked",
+                            lambda _b: self._refresh_profiles(force=True))
+        title_row.pack_start(refresh_btn, False, False, 0)
+        box.pack_start(title_row, False, False, 0)
+
+        self._profile_grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                                     spacing=4)
+        box.pack_start(self._profile_grid, True, True, 0)
+        self._refresh_profile_grid()
+        box.show_all()
         return box
+
+    def _refresh_profile_grid(self, profiles: list[Any] | None = None) -> None:
+        if self._profile_grid is None:
+            return
+        for child in self._profile_grid.get_children():
+            self._profile_grid.remove(child)
+        self._profile_rows.clear()
+
+        needle = ""
+        if getattr(self, "_profile_search", None) is not None:
+            needle = self._profile_search.get_text().strip().lower()
+        try:
+            if profiles is None:
+                profiles = _profiles()
+        except Exception:
+            profiles = []
+        for profile in sorted(profiles, key=lambda p: (p.builtin, p.name)):
+            if needle and needle not in profile.name.lower():
+                continue
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.set_border_width(4)
+            info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            name_lbl = Gtk.Label(label=profile.name, xalign=0)
+            name_lbl.set_markup(
+                f'<span weight="bold">{profile.name.replace("&", "&amp;")}</span>')
+            info.pack_start(name_lbl, False, False, 0)
+            if profile.description:
+                desc = Gtk.Label(label=profile.description, xalign=0)
+                desc.get_style_context().add_class("dim-label")
+                info.pack_start(desc, False, False, 0)
+            fan_text = "  ".join(
+                f"fan{idx}: {FanState.for_state is not None and '...'}" for _ in ()
+            ) or " · ".join(
+                f"fan{idx}: "
+                f"{value if value < 0 else (value * 100 // 255)}% "
+                f"{'(auto)' if value < 0 else ''}".strip()
+                for idx, value in sorted(profile.fans.items())
+            )
+            fan_lbl = Gtk.Label(label=fan_text, xalign=0)
+            fan_lbl.get_style_context().add_class("dim-label")
+            info.pack_start(fan_lbl, False, False, 0)
+            row.pack_start(info, True, True, 0)
+
+            apply_btn = Gtk.Button(label="Apply")
+            apply_btn.connect("clicked", self._on_profile_clicked, profile.name)
+            row.pack_start(apply_btn, False, False, 0)
+
+            edit_btn = Gtk.Button(label="Edit")
+            edit_btn.connect("clicked", lambda _b, n=profile.name:
+                              self._create_profile_dialog(n))
+            row.pack_start(edit_btn, False, False, 0)
+
+            dup_btn = Gtk.Button(label="Rename...")
+            dup_btn.connect("clicked", lambda _b, n=profile.name:
+                            self._rename_profile_dialog(n))
+            row.pack_start(dup_btn, False, False, 0)
+
+            del_btn = Gtk.Button(label="Delete")
+            if profile.builtin:
+                del_btn.set_sensitive(False)
+            del_btn.connect("clicked",
+                            lambda _b, n=profile.name: self._delete_profile_name(n))
+            row.pack_start(del_btn, False, False, 0)
+
+            self._profile_rows[profile.name] = row
+            self._profiles_box_attach_to_actual_list_row = None
+            self._profile_grid.pack_start(row, False, False, 0)
+        if not self._profile_grid.get_children():
+            empty = Gtk.Label(label="No profiles")
+            empty.get_style_context().add_class("dim-label")
+            self._profile_grid.pack_start(empty, False, False, 0)
+        self._profile_grid.show_all()
+
 
     def _shortcut_hint(self) -> Gtk.Label:
         parts = "   ".join(f"{k} = {v}" for k, v in surface.SurfaceController.SHORTCUTS.items())
@@ -399,6 +734,8 @@ class SurfaceApp:
             self._status_labels["thermal"].set_text(thermal)
         self._mark_active_states(snap)
         self._fill_sensors(snap)
+        self._update_fan_sliders(snap)
+        self._update_profile_sliders_from_snapshot = self._update_fan_sliders
 
     def _mark_active_states(self, snap: surface.Snapshot) -> None:
         """Show which state each fan is actually in.

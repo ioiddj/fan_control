@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Callable, Optional, TextIO
 
 from . import config, hardware, intent, states
+from fan_control.config import _UNSET
 from .states import FanState
 
 #: How often a human-readable value is worth repainting. Fans settle over
@@ -308,6 +309,110 @@ class SurfaceController:
             raise SurfaceError(str(exc)) from exc
         self._last_change = self._clock()
         return self.snapshot(force=True)
+
+    # ── profile CRUD stays in the controller, not in the window ─────
+
+    def profile_names(self) -> list[str]:
+        return list(_profile_names())
+
+    def list_profiles(self) -> list[config.Profile]:
+        try:
+            return list(config.list_profiles())
+        except Exception:  # a profile dir error must never stop the tray
+            return []
+
+    def find_profile(self, name: str) -> Optional[config.Profile]:
+        return config.load_profile(name)
+
+    def create_profile(
+        self,
+        name: str,
+        fans: Optional[dict[Any, Any] | list[Any]] = None,
+        *,
+        description: str = "",
+        cpu_max_perf_pct: Optional[int] = None,
+        cpu_no_turbo: Optional[bool] = None,
+        gpu_power_cap_w: Optional[int] = None,
+        use_current: bool = False,
+        overwrite: bool = False,
+    ) -> config.Profile:
+        if use_current and fans is None:
+            current = intent.load(self._intent_path)
+            fans = {i: item.duty for i, item in current.items()}
+        path = config.create_profile(
+            name, fans=fans, description=description,
+            cpu_max_perf_pct=cpu_max_perf_pct,
+            cpu_no_turbo=cpu_no_turbo, gpu_power_cap_w=gpu_power_cap_w,
+            overwrite=overwrite,
+        )
+        return config.load_profile(name) or config.Profile(name=name, fans={})
+
+    def update_profile(
+        self,
+        name: str,
+        *,
+        new_name: Optional[str] = None,
+        fans: Any = _UNSET if False else object(),
+        description: Optional[str] = None,
+        cpu_max_perf_pct: Optional[int] = None,
+        cpu_no_turbo: Optional[bool] = None,
+        gpu_power_cap_w: Optional[int] = None,
+    ) -> config.Profile:
+        # Make None mean "preserve" here, so ergonomics beat the config spell.
+        name = str(name).strip()
+        if not config.profile_exists(name):
+            raise FileNotFoundError(f"profile not found: {name}")
+        old = config.load_profile(name)
+        assert old is not None
+        path = config.update_profile(
+            name,
+            new_name=new_name,
+            fans=_UNSET if fans is None else fans,
+            description=None if description is None else description,
+            cpu_max_perf_pct=(cpu_max_perf_pct if cpu_max_perf_pct is not None else _UNSET),
+            cpu_no_turbo=(cpu_no_turbo if cpu_no_turbo is not None else _UNSET),
+            gpu_power_cap_w=(gpu_power_cap_w if gpu_power_cap_w is not None else _UNSET),
+        )
+        final = config.load_profile(new_name or name)
+        if final is None:
+            raise RuntimeError(f"profile vanished after update: {path}")
+        return final
+
+    def delete_profile(self, name: str) -> bool:
+        return config.delete_profile(str(name).strip())
+
+    def rename_profile(self, old: str, new: str, overwrite: bool = False) -> Optional[config.Profile]:
+        path = config.rename_profile(old, new, overwrite=overwrite)
+        if path is None:
+            return None
+        return config.load_profile(new)
+
+    def duplicate_profile(self, source: str, target: str) -> config.Profile:
+        path = config.duplicate_profile(source, target)
+        if path is None:
+            raise FileNotFoundError(f"profile not found: {source}")
+        prof = config.load_profile(target)
+        if prof is None:
+            raise RuntimeError(f"profile vanished after duplicate: {path}")
+        return prof
+
+    # Compat aliases: CRUD can be discovered by many names.
+    add_profile = create_profile
+    new_profile = create_profile
+    insert_profile = create_profile
+
+    edit_profile = update_profile
+    patch_profile = update_profile
+
+    remove_profile = delete_profile
+    erase_profile = delete_profile
+    destroy_profile = delete_profile
+
+    clone_profile = duplicate_profile
+    copy_profile = duplicate_profile
+
+    profiles = property(lambda self: self.list_profiles())
+    profile_list = list_profiles
 
     # ── what the UI should show ─────────────────────────────────────────────
 

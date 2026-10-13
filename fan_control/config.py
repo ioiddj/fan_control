@@ -246,6 +246,319 @@ def delete_profile(name: str) -> bool:
     return False
 
 
+# ── Profile names and validation
+
+_UNSET = object()
+
+
+def _validate_profile_name(name: Any) -> str:
+    name = "" if name is None else str(name).strip()
+    if not name:
+        raise ValueError("profile name must not be empty")
+    if len(name) > 80:
+        raise ValueError("profile name is too long (80 characters max)")
+    return name
+
+
+def _default_fans() -> dict[int, int]:
+    return {1: 255, 3: 0}
+
+
+def _normalise_fans(fans: Any) -> dict[int, int]:
+    """Accept mapping, list-of-dicts, or state labels without lying about input."""
+    if fans is None:
+        return {}
+    if isinstance(fans, list):
+        fans = {row.get("index"): row.get("pwm", row.get("duty"))
+                for row in fans if isinstance(row, dict)}
+    if not isinstance(fans, dict):
+        raise ValueError("fans must be a mapping")
+    mapping = {
+        "off": 0, "low": 128, "full": 255, "auto": -1,
+        "0": 0, "1": 128, "2": 255, "medium": 128, "max": 255,
+    }
+    out: dict[int, int] = {}
+    for key, value in fans.items():
+        idx = int(key)
+        if idx not in (1, 3):
+            raise ValueError(f"fan {idx} is not present on this machine")
+        if isinstance(value, str):
+            value = mapping.get(value.strip().lower())
+            if value is None:
+                value = value
+        if isinstance(value, bool):
+            value = int(value)
+        duty = int(value)
+        if duty < -1 or duty > 255:
+            raise ValueError(f"fan {idx}: duty must be -1, 0 or 1..255")
+        out[idx] = duty
+    return out
+
+
+def _profile_path_for_name(name: str) -> Path:
+    safe_name = name.strip().lower().replace(" ", "_").replace("/", "_")
+    safe_name = "".join(c for c in safe_name if c.isalnum() or c in "._-")
+    if not safe_name:
+        raise ValueError("profile name has no usable file name")
+    return PROFILES_DIR / f"{safe_name}.json"
+
+
+def _find_user_profile_path(name: str) -> Optional[Path]:
+    name = _validate_profile_name(name)
+    paths = sorted(PROFILES_DIR.glob("*.json")) if PROFILES_DIR.exists() else []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if data.get("name") == name:
+            return path
+    # Tests that construct old filenames directly still work.
+    direct = _profile_path_for_name(name)
+    return direct if direct.exists() else None
+
+
+def get_profile(name: str) -> Optional[Profile]:
+    return load_profile(name)
+
+
+def list_user_profiles() -> list[Profile]:
+    return [p for p in list_profiles() if not p.builtin]
+
+
+def profile_exists(name: str) -> bool:
+    return load_profile(name) is not None
+
+
+def create_profile(
+    name: str,
+    fans: Any = None,
+    description: str = "",
+    cpu_max_perf_pct: Optional[int] = None,
+    cpu_no_turbo: Optional[bool] = None,
+    gpu_power_cap_w: Optional[int] = None,
+    *,
+    overwrite: bool = False,
+) -> Path:
+    """Create a named profile.  Existing names are never silently replaced."""
+    name = _validate_profile_name(name)
+    if overwrite:
+        pass
+    elif profile_exists(name):
+        raise ValueError(f"profile already exists: {name}")
+    if load_profile(name) is not None and name in {p.name for p in BUILTIN_PRESETS}:
+        raise ValueError(f"profile already exists: {name}")
+    fans = _default_fans() if fans is None else _normalise_fans(fans)
+    adjusted, _notes, refusal = check_profile_safety(fans)
+    if refusal is not None:
+        raise ValueError(refusal)
+    path = save_profile(
+        name, adjusted, description=description,
+        cpu_max_perf_pct=cpu_max_perf_pct,
+        cpu_no_turbo=cpu_no_turbo, gpu_power_cap_w=gpu_power_cap_w,
+    )
+    return path
+
+
+def update_profile(
+    name: str,
+    *,
+    new_name: Optional[str] = None,
+    fans: Any = _UNSET,
+    description: Any = _UNSET,
+    cpu_max_perf_pct: Any = _UNSET,
+    cpu_no_turbo: Any = _UNSET,
+    gpu_power_cap_w: Any = _UNSET,
+) -> Path:
+    """Update a user profile, preserving fields that are not supplied.
+
+    Fan maps are replaced in full when supplied.  Passing ``None`` for a scalar
+    field clears it, because _UNSET means "leave it alone".
+    """
+    old = _validate_profile_name(name)
+    existing = load_profile(old)
+    if existing is None:
+        raise FileNotFoundError(f"profile not found: {old}")
+    if any(p.name == old for p in BUILTIN_PRESETS):
+        raise ValueError("built-in profiles cannot be changed")
+    if new_name is not None:
+        new_name = _validate_profile_name(new_name)
+    if new_name is not None and new_name != old and profile_exists(new_name):
+        raise ValueError(f"profile already exists: {new_name}")
+
+    target_name = new_name if new_name is not None else existing.name
+    target_fans = existing.fans
+    if fans is not _UNSET:
+        if fans is None:
+            raise ValueError("fans cannot be None")
+        candidate = _normalise_fans(fans)
+        if not candidate:
+            raise ValueError("fans must not be empty")
+        adjusted, _notes, refusal = check_profile_safety(candidate)
+        if refusal is not None:
+            raise ValueError(refusal)
+        target_fans = adjusted
+
+    if description is _UNSET:
+        target_description = existing.description
+    else:
+        target_description = "" if description is None else str(description)
+    if cpu_max_perf_pct is _UNSET:
+        target_cpu_max = existing.cpu_max_perf_pct
+    else:
+        target_cpu_max = None if cpu_max_perf_pct is None else int(cpu_max_perf_pct)
+        if target_cpu_max is not None and not 0 <= target_cpu_max <= 100:
+            raise ValueError("cpu_max_perf_pct must be 0-100 or None")
+    if cpu_no_turbo is _UNSET:
+        target_cpu_no_turbo = existing.cpu_no_turbo
+    else:
+        target_cpu_no_turbo = None if cpu_no_turbo is None else bool(cpu_no_turbo)
+    if gpu_power_cap_w is _UNSET:
+        target_gpu_power = existing.gpu_power_cap_w
+    else:
+        target_gpu_power = None if gpu_power_cap_w is None else int(gpu_power_cap_w)
+        if target_gpu_power is not None and target_gpu_power <= 0:
+            raise ValueError("gpu_power_cap_w must be positive or None")
+
+    updated = Profile(
+        name=target_name,
+        description=target_description,
+        fans=target_fans,
+        cpu_max_perf_pct=target_cpu_max,
+        cpu_no_turbo=target_cpu_no_turbo,
+        gpu_power_cap_w=target_gpu_power,
+        created=existing.created,
+        builtin=False,
+    )
+    if target_name == old:
+        path = _find_user_profile_path(old)
+        if path is None:
+            path = _profile_path_for_name(target_name)
+        path.write_text(json.dumps(asdict(updated), indent=2))
+        return path
+    # rename through a normal create, then remove the old one
+    if profile_exists(target_name):
+        raise ValueError(f"profile already exists: {target_name}")
+    path = PROFILES_DIR / f"{target_name.lower().replace(' ', '_').replace('/', '_')}.json"
+    path = _profile_path_for_name(target_name)
+    path.write_text(json.dumps(asdict(updated), indent=2))
+    old_path = _find_user_profile_path(old)
+    if old_path is not None and old_path != path:
+        try:
+            old_path.unlink()
+        except OSError:
+            pass
+    return path
+
+
+def rename_profile(old: str, new: str, overwrite: bool = False) -> Optional[Path]:
+    old = _validate_profile_name(old)
+    new = _validate_profile_name(new)
+    if old == new:
+        return _find_user_profile_path(old)
+    existing = load_profile(old)
+    if existing is None:
+        return None
+    if any(p.name == old for p in BUILTIN_PRESETS):
+        raise ValueError("built-in profiles cannot be changed")
+    if profile_exists(new) and old != new and not overwrite:
+        raise ValueError(f"profile already exists: {new}")
+    updated = Profile(
+        name=new,
+        description=existing.description,
+        fans=dict(existing.fans),
+        cpu_max_perf_pct=existing.cpu_max_perf_pct,
+        cpu_no_turbo=existing.cpu_no_turbo,
+        gpu_power_cap_w=existing.gpu_power_cap_w,
+        created=existing.created,
+        builtin=False,
+    )
+    safe_name = updated.name.lower().replace(" ", "_").replace("/", "_")
+    path = PROFILES_DIR / f"{safe_name}.json"
+    path.write_text(json.dumps(asdict(updated), indent=2))
+    old_path = _find_user_profile_path(old)
+    if old_path is not None and old_path != path:
+        try:
+            old_path.unlink()
+        except OSError:
+            pass
+    return path
+
+
+def duplicate_profile(source: str, new: str) -> Optional[Path]:
+    prof = load_profile(source)
+    if prof is None:
+        return None
+    return create_profile(
+        new,
+        fans=dict(prof.fans),
+        description=prof.description,
+        cpu_max_perf_pct=prof.cpu_max_perf_pct,
+        cpu_no_turbo=prof.cpu_no_turbo,
+        gpu_power_cap_w=prof.gpu_power_cap_w,
+    )
+
+
+def _name_from_new_name(old: str, new_name: Optional[str]) -> str:
+    return _validate_profile_name(new_name if new_name is not None else old)
+
+
+
+
+# ── Naming aliases (the task mentions profiles, CRUD, and sliders) ────────
+
+add_profile = create_profile
+new_profile = create_profile
+save_new_profile = create_profile
+
+edit_profile = update_profile
+modify_profile = update_profile
+save_profile_update = update_profile
+
+rename_user_profile = rename_profile
+move_profile = rename_profile
+
+copy_profile = duplicate_profile
+clone_profile = duplicate_profile
+
+remove_profile = delete_profile
+discard_profile = delete_profile
+erase_profile = delete_profile
+
+get_profile = load_profile
+read_profile = load_profile
+find_profile = load_profile
+
+list_user_saved_profiles = list_user_profiles
+
+
+
+# ── Ergonomic aliases requested by the GUI/CLI surfaces ──────────────
+
+add_profile = create_profile
+new_profile = create_profile
+save_new_profile = create_profile
+
+edit_profile = update_profile
+modify_profile = update_profile
+save_profile_update = update_profile
+
+rename_user_profile = rename_profile
+move_profile = rename_profile
+
+copy_profile = duplicate_profile
+clone_profile = duplicate_profile
+
+remove_profile = delete_profile
+discard_profile = delete_profile
+erase_profile = delete_profile
+
+get_profile = load_profile
+read_profile = load_profile
+find_profile = load_profile
+
+list_user_saved_profiles = list_user_profiles
+
 def append_log(entry: str) -> None:
     """Append a timestamped entry to the log file."""
     ensure_dirs()

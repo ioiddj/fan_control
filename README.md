@@ -103,3 +103,23 @@ sudo scripts/install.sh
 ```
 
 See `INSTALL.md` for a short installer-first version.
+
+## Profile and slider examples
+
+```bash
+# Save the posture currently on disk as a named profile
+fanctl profile create "Night" --from-current --description "Current safe posture"
+# Repoint an existing profile at a new fan posture
+fanctl profile update "Night" --cpu-state full --gpu-state off
+fanctl profile rename "Night" "Night Safe"
+fanctl profile duplicate "Night Safe" "Night Backup"
+fanctl profile delete "Night Backup"
+
+# Control surfaces
+fan-control --panel      # GTK panel with discrete-state sliders and profile CRUD
+fan-control-tui         # Textual TUI
+fanctl profiles --json
+```
+
+The sliders are state sliders, not PWM sliders.  The hardware only honours
+Off, Low, Full and Auto, so a 0-255 dial would move and change nothing.

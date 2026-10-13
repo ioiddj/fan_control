@@ -696,6 +696,140 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return EX_OK
 
 
+STATE_DUTY_NAMES = {
+    "off": 0, "low": 128, "middle": 128, "medium": 128,
+    "full": 255, "auto": -1, "a": -1, "aero": -1,
+}
+
+
+def _profile_fan_map(args, *, base: dict[int, int] | None = None) -> dict[int, int]:
+    fans: dict[int, int] = {}
+    if base is not None:
+        fans.update(base)
+    if getattr(args, "fans", None):
+        fans.update(_parse_fans_json(args.fans))
+    for item in getattr(args, "fan", []) or []:
+        idx, raw = item.split("=", 1)
+        fans[int(idx)] = int(STATE_DUTY_NAMES.get(raw.strip().lower(),
+                                                  raw.strip()))
+    if getattr(args, "cpu_state", None) is not None:
+        fans[1] = STATE_DUTY_NAMES[args.cpu_state.strip().lower()]
+    if getattr(args, "gpu_state", None) is not None:
+        fans[3] = STATE_DUTY_NAMES[args.gpu_state.strip().lower()]
+    if getattr(args, "from_current", False) or getattr(args, "from_intent", False):
+        from . import intent
+
+        fans.update({i: item.duty for i, item in intent.load().items()})
+    if not fans and base is None:
+        fans = {1: 255, 3: 0}
+    return fans
+
+
+def cmd_profile(args: argparse.Namespace) -> int:
+    import json
+
+    from . import config
+
+    action = args.action
+    as_json = bool(getattr(args, "json", False))
+
+    def text_ok(message: str, data: Any = None) -> Any:
+        if as_json:
+            print(json.dumps(data if data is not None else {"ok": True,
+                                                          "message": message}))
+        else:
+            print(message)
+        return EX_OK
+
+    if action == "list":
+        return cmd_profiles(args)
+
+    if action == "show":
+        prof = config.load_profile(args.name)
+        if prof is None:
+            print(f"{PROGRAM}: profile not found: {args.name}", file=sys.stderr)
+            return EX_RUNTIME
+        data = {"name": prof.name, "description": prof.description,
+                "fans": prof.fans, "builtin": prof.builtin,
+                "cpu_max_perf_pct": prof.cpu_max_perf_pct,
+                "cpu_no_turbo": prof.cpu_no_turbo,
+                "gpu_power_cap_w": prof.gpu_power_cap_w}
+        if as_json:
+            print(json.dumps(data))
+        else:
+            print(f"{prof.name}{' *' if prof.builtin else ''}")
+            print(f"  fans: {prof.fans}")
+            if prof.description:
+                print(f"  description: {prof.description}")
+            for label, value in (("cpu cap", prof.cpu_max_perf_pct),
+                                 ("turbo off", prof.cpu_no_turbo),
+                                 ("gpu cap", prof.gpu_power_cap_w)):
+                if value is not None:
+                    print(f"  {label}: {value}")
+        return EX_OK
+
+    name = getattr(args, "name", None)
+    if action == "create":
+        fans = _profile_fan_map(args)
+        path = config.create_profile(
+            name, fans=fans,
+            description=getattr(args, "description", "") or "",
+            cpu_max_perf_pct=getattr(args, "cpu_cap", None),
+            cpu_no_turbo=getattr(args, "no_turbo", False) if getattr(args, "no_turbo",
+                                                                      None) else None,
+            gpu_power_cap_w=getattr(args, "gpu_power_cap", None),
+        )
+        return text_ok(f"created profile {name}: {path}",
+                      {"name": name, "path": str(path), "fans": fans})
+
+    if action == "update":
+        fans = _profile_fan_map(args)
+        new_fans = fans if getattr(args, "fans", None) or getattr(args, "fan", None) or             getattr(args, "cpu_state", None) is not None or             getattr(args, "gpu_state", None) is not None else None
+        if getattr(args, "from_current", False):
+            new_fans = _profile_fan_map(args).copy()
+        if getattr(args, "new_name", None):
+            config.rename_profile(name, args.new_name)
+            name = args.new_name
+        path = config.update_profile(
+            name,
+            new_name=getattr(args, "rename", None),
+            fans=new_fans,
+            description=getattr(args, "description", None),
+            cpu_max_perf_pct=getattr(args, "cpu_cap", None),
+            cpu_no_turbo=(True if getattr(args, "no_turbo", False)
+                          else (None if getattr(args, "clear_no_turbo",
+                                            False) else None)),
+            gpu_power_cap_w=getattr(args, "gpu_power_cap", None),
+        )
+        return text_ok(f"updated profile {name}: {path}",
+                      {"name": name, "path": str(path)})
+
+    if action == "delete":
+        if not config.delete_profile(name):
+            print(f"{PROGRAM}: profile not found or built-in: {name}",
+                  file=sys.stderr)
+            return EX_RUNTIME
+        return text_ok(f"deleted profile {name}", {"name": name, "deleted": True})
+
+    if action == "rename":
+        if config.rename_profile(name, args.new_name) is None:
+            print(f"{PROGRAM}: profile not found: {name}", file=sys.stderr)
+            return EX_RUNTIME
+        return text_ok(f"renamed profile {name} to {args.new_name}",
+                      {"old": name, "new": args.new_name})
+
+    if action == "duplicate":
+        if config.duplicate_profile(name, args.new_name) is None:
+            print(f"{PROGRAM}: profile not found: {name}", file=sys.stderr)
+            return EX_RUNTIME
+        return text_ok(f"duplicated profile {name} as {args.new_name}",
+                      {"source": name, "name": args.new_name})
+
+    parser = None  # should have handled action above
+    print(f"{PROGRAM}: unknown profile action", file=sys.stderr)
+    return EX_USAGE
+
+
 def cmd_profiles(args: argparse.Namespace) -> int:
     profiles = config.list_profiles()
     payload = [
@@ -1070,6 +1204,75 @@ def build_parser() -> argparse.ArgumentParser:
              "List built-in (*) and user profiles.",
              [f"{PROGRAM} profiles", f"{PROGRAM} profiles --json"], cmd_profiles)
     _add_json(p)
+    profile = _sub(sub, "profile", "create/read/update/delete profiles",
+                   "Save and manage fan profiles, without touching hardware.",
+                   ["fanctl profile create Quiet --fans {\"1\":255,\"3\":0}",
+                    "fanctl profile list --json"], cmd_profile)
+    _add_json(profile)
+    prof_sub = profile.add_subparsers(dest="action", metavar="ACTION", required=True)
+
+    def common(ap):
+        ap.add_argument("--description", metavar="TEXT", default=None,
+                        help="profile description")
+        ap.add_argument("--fans", metavar="JSON", help="fans JSON")
+        ap.add_argument("--fan", action="append", metavar="N=STATE",
+                        default=[], help="fan state, repeatable")
+        ap.add_argument("--cpu-state",
+                        choices=("off", "low", "full", "auto"),
+                        metavar="STATE", help="set fan 1 to this state")
+        ap.add_argument("--gpu-state",
+                        choices=("off", "low", "full", "auto"),
+                        metavar="STATE", help="set fan 3 to this state")
+        ap.add_argument("--from-current", "--from-intent",
+                        action="store_true",
+                        help="start from the currently recorded intent")
+        ap.add_argument("--cpu-cap", type=int, metavar="PCT",
+                        help="CPU max perf percent 0-100")
+        ap.add_argument("--no-turbo", action="store_true",
+                        help="disable turbo in this profile")
+        ap.add_argument("--gpu-power-cap", type=int, metavar="WATTS",
+                        help="GPU power cap in watts")
+
+    pc = prof_sub.add_parser("list", help="list profiles")
+    pc.set_defaults(action="list")
+    _add_json(pc)
+
+    ps = prof_sub.add_parser("show", help="show one profile")
+    ps.set_defaults(action="show")
+    ps.add_argument("name")
+    _add_json(ps)
+
+    pc = prof_sub.add_parser("create", help="create a new profile")
+    pc.set_defaults(action="create")
+    pc.add_argument("name")
+    pc.add_argument("--new-name", help=argparse.SUPPRESS)
+    common(pc)
+    _add_json(pc)
+
+    pu = prof_sub.add_parser("update", help="update an existing profile")
+    pu.set_defaults(action="update")
+    pu.add_argument("name")
+    pu.add_argument("--new-name", metavar="NAME",
+                    help="rename while updating")
+    common(pu)
+    _add_json(pu)
+
+    pd = prof_sub.add_parser("delete", help="delete a user profile")
+    pd.set_defaults(action="delete")
+    pd.add_argument("name")
+    _add_json(pd)
+
+    pr = prof_sub.add_parser("rename", help="rename a profile")
+    pr.set_defaults(action="rename")
+    pr.add_argument("name")
+    pr.add_argument("new_name")
+    _add_json(pr)
+
+    pcop = prof_sub.add_parser("duplicate", help="duplicate a profile")
+    pcop.set_defaults(action="duplicate")
+    pcop.add_argument("name")
+    pcop.add_argument("new_name")
+    _add_json(pcop)
 
     p = _sub(sub, "enforcer", "status | once | restart fan-enforcer.service",
              "Inspect or poke the 1.5s loop holding desired.json against EC reverts.",
@@ -1129,8 +1332,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    argv_list = list(argv if argv is not None else sys.argv[1:])
+    visual_aliases = {
+        "create-profile": "profile create",
+        "add-profile": "profile create",
+        "remove-profile": "profile delete",
+        "delete-profile": "profile delete",
+        "rename-profile": "profile rename",
+        "copy-profile": "profile duplicate",
+        "duplicate-profile": "profile duplicate",
+        "edit-profile": "profile update",
+    }
+    if argv_list and argv_list[0] in visual_aliases:
+        argv_list = visual_aliases[argv_list[0]].split() + argv_list[1:]
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv_list)
     if not getattr(args, "command", None):
         parser.print_help(sys.stderr)
         return EX_USAGE
