@@ -259,6 +259,8 @@ class FanControlGui:
         elif action == "delete_profile":
             config.delete_profile(name)
             self._refresh_profiles()
+        elif action == "save_profile":
+            self._save_profile(name)
 
     def _load_profile(self, name: str) -> None:
         def _work() -> str:
@@ -284,6 +286,22 @@ class FanControlGui:
             return f"loaded {name}" + (f" + {', '.join(extra_msgs)}" if extra_msgs else "")
 
         run_async(_work, lambda _: self._refresh())
+
+    def _save_profile(self, name: str) -> None:
+        def _work() -> str:
+            from fan_control import intent
+
+            intents = intent.load()
+            fans = intent.to_map(intents) if intents else {1: 255, 3: 0}
+            adjusted, _notes, refusal = config.check_profile_safety(fans)
+            if refusal is not None:
+                return refusal
+            fans = adjusted
+            path = config.save_profile(name, fans, description="saved from current state")
+            config.append_log(f"gui: saved profile {name}")
+            return f"saved {name} -> {path}"
+
+        run_async(_work, lambda _: self._refresh_profiles())
 
     def _refresh_profiles(self) -> None:
         if self.stack is not None:

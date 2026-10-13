@@ -172,6 +172,7 @@ class SurfaceApp:
         win = Gtk.Window(title="Fan Control")
         win.set_default_size(560, 520)
         win.connect("destroy", lambda _w: self._on_window_closed())
+        win.connect("key-press-event", self._on_key)
         nb = Gtk.Notebook()
         nb.append_page(self._fans_page(), Gtk.Label(label="Fans"))
         nb.append_page(self._thermal_page(), Gtk.Label(label="Thermal"))
@@ -264,7 +265,7 @@ class SurfaceApp:
             except surface.SurfaceError as exc:
                 GLib.idle_add(self._notify, str(exc))
             GLib.idle_add(self._refresh_menu)
-            GLib.idle_add(self._apply_snapshot)
+            GLib.idle_add(self._apply_snapshot, self.ctl.snapshot(force=True))
         self._pool.submit(work)
 
     # ── thermal ─────────────────────────────────────────────────────────────

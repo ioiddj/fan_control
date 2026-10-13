@@ -32,9 +32,7 @@ fan-cli = "fan_control.cli:main"
 fan-ctl = "fan_control.ctl:main"
 fan-sample = "fan_control.sample:main"
 fan-control-tray = "fan_control.gui.tray:main"
-fan-control-slider = "fan_control.gui.slider_tray:main"
 # Superseded by fan-control; kept because they are still installed entry points.
-fan-control-gui-legacy = "fan_control.gui.app:main"
 
 [tool.uv]
 package = true
