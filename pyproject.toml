@@ -58,6 +58,7 @@ build-backend = "setuptools.build_meta"
 # editable install; without this it cannot import the package under test.
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-p no:xonsh"
 markers = [
   "gui: needs a private Xvfb display; never touches the live session",
 ]
