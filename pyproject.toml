@@ -39,6 +39,10 @@ fan-control-gui-legacy = "fan_control.gui.app:main"
 [tool.uv]
 package = true
 
+
+[tool.setuptools.package-data]
+fan_control = ["ui/styles.tcss"]
+
 [tool.setuptools]
 # fanviz/ is a sibling project with its own pyproject — exclude from discovery
 packages = [
