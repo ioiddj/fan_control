@@ -2,6 +2,7 @@
 name = "fan-control"
 version = "0.1.0"
 description = "Dell/Alienware fan control — TUI + GTK3 GUI + slider tray"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "pyfiglet>=1.0.4",

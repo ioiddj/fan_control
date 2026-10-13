@@ -51,3 +51,55 @@ fanctl apply --profile "Broken GPU Fan" --execute
   `/home/user/fan_control.git`.
 - Treat mirrors/worktrees outside this checkout as the git entry point; do not
   create `.git` inside the Fossil checkout.
+
+## Install from the built Debian package
+
+```bash
+sudo apt update
+sudo apt install ./dist/fan-control_0.1.0_all.deb
+```
+
+First use:
+
+```bash
+fan-ctl triage
+fan-ctl status --json
+fan-ctl safety --profile "Broken GPU Fan"
+sudo fan-ctl apply --profile "Broken GPU Fan" --execute
+fan-ctl enforcer status
+fan-control --panel
+fan-control-tui
+```
+
+## Safe working examples
+
+```bash
+# Inspect without touching hardware
+fan-ctl triage --json
+fan-ctl status --json
+fan-ctl safety --profile "Broken GPU Fan"
+fan-ctl safety --fans '{"1":255,"3":0}'
+
+# Apply the supported low-noise posture (CPU full, GPU fan at EC floor)
+sudo fan-ctl apply --profile "Broken GPU Fan" --execute
+
+# Emergency full cooling for a hot machine
+sudo fan-ctl max all --execute
+fan-ctl hold --seconds 12 --interval 1.5
+
+# Return control to the BIOS
+sudo fan-ctl auto all --execute
+sudo systemctl stop fan-enforcer.service
+```
+
+## Build from source
+
+```bash
+.venv-gui/bin/pip install -e ".[dev]" pytest-asyncio
+.venv-gui/bin/pytest tests/ -q
+.venv-gui/bin/python -m build
+sudo scripts/install.sh --dry-run
+sudo scripts/install.sh
+```
+
+See `INSTALL.md` for a short installer-first version.
