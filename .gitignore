@@ -8,6 +8,8 @@ build/
 .fslckout
 *.fossil
 .fossil-ignore
+# A crash dump from a Nuitka build: large, and about a build that failed.
+nuitka-crash-report.xml
 
 # Project-tracking tool state: append-only JSONL event logs. Generated
 # data rather than source, unbounded growth, and each record embeds the
