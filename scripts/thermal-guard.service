@@ -4,7 +4,15 @@ After=multi-user.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /home/user/fan_control/scripts/thermal-guard.py
+# The guard runs the installed package, not a copy in the checkout: the
+# checkout lives inside the ecryptfs-encrypted home, which is unreadable at
+# boot, and the old path was stale besides.
+#
+# The event log it writes (/var/log/fan-control/thermal-guard.log) is
+# deliberately outside tmpfs: the throttle counters it stamps are the machine's
+# only durable record of "this machine was too hot", and /tmp dies with the
+# boot.
+ExecStart=/opt/fan-control/.venv/bin/python -m fan_control.thermal_guard
 Restart=always
 RestartSec=2
 

@@ -614,3 +614,52 @@
   still write the legacy `~/.config` intent copy, which the daemon does not
   read when `FAN_DESIRED_STATE` is pinned — a follow-up, not a change here.
 - **related:** ISS-010, ISS-011, ISS-009
+
+## CHG-017 — the throttle event series is durable, and sampled as deltas
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-10-22
+- **subject:** `feat(fan_control): persist the throttle counters outside tmpfs; record them as deltas`
+- **how:**
+  - The thermal guard's event log moved from `/tmp/thermal_guard.log` to
+    `/var/log/fan-control/thermal-guard.log` (`FAN_GUARD_LOG_DIR` overrides
+    the directory). `/tmp` is a tmpfs on this host, so the log — the
+    machine's only durable record of "it was too hot" — died with every
+    reboot, without an error. `/tmp` remains the fallback for a run that
+    cannot create the directory, and the file the line lands in says which.
+  - Log lines now carry an **ISO date** as well as a time. A time without a
+    date cannot be placed on a timeline that crosses midnight, which is
+    exactly when a night of throttling ends.
+  - The guard now records the throttle counters when they move:
+    `THROTTLE pkg=<n> core=<n>`. The per-core total is new; the package
+    counter alone answers "was the package throttled", not "how much of the
+    machine was".
+  - The collector samples both counters and writes a `*_delta` column for
+    every counter. The raw value says "how many since boot"; the delta says
+    "how many during this run", which is the quantity the study asks for and
+    the one that stays meaningful across a reboot in the middle of a run. A
+    counter that goes backwards contributes 0, never a negative number: the
+    events before the reboot are already in the earlier row.
+  - The collector's `SCHEMA_VERSION` went to 2 and `SUPPORTED_SCHEMA_VERSIONS`
+    is `(1, 2)`, so the datasets collected before this change are still
+    readable — they simply have no delta columns.
+  - `scripts/thermal-guard.service` now runs the installed package
+    (`/opt/fan-control/.venv/bin/python -m fan_control.thermal_guard`).
+    Its `ExecStart` pointed at `/home/user/fan_control/scripts/thermal-guard.py`,
+    a path that has not existed since the tree moved, and it was inside the
+    encrypted home, which is unreadable at boot.
+- **verify:**
+  - `packages/data-collect/tests/test_throttle_deltas.py` — 10 tests: the
+    delta column exists for every counter, the delta is the difference
+    between ticks, a reset gives 0, an absent counter leaves the cell empty
+    (absent is not zero), a version-1 dataset is still readable, the guard's
+    log path is outside tmpfs, and the log line carries a date.
+  - `./scripts/check.sh` → all gates passed.
+- **reverse:** revert this commit. The guard's log returns to `/tmp` and the
+  collector loses the delta columns.
+- **side_effects:** the guard now writes to `/var/log/fan-control`, which
+  did not exist before; it is created on first use and holds an append-only
+  log that grows without bound. It is not tracked by either VCS and not
+  rotated — a follow-up, not a change here. The live guard is **not**
+  running on this machine and its unit is not installed by `install.sh`, so
+  nothing about the running system changed.
+- **related:** ISS-012, ISS-012a

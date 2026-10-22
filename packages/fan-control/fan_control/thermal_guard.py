@@ -27,12 +27,48 @@ from dataclasses import dataclass
 from pathlib import Path
 
 STATE_PATH = Path("/tmp/thermal_guard_state.json")
-LOG_PATH = Path("/tmp/thermal_guard.log")
 PID_PATH = Path("/tmp/thermal_guard.pid")
+
+#: The event log lives OUTSIDE tmpfs.
+#:
+#: /tmp is a tmpfs on this host, so everything written there dies with the
+#: boot. The throttle event series — the counters the kernel keeps since boot,
+#: stamped with the time they were observed — was being written there and
+#: lost every time the machine restarted, which is what made the dataset
+#: unusable for the study ISS-012 describes.
+#:
+#: The durable path is tried first; /tmp remains the fallback for a
+#: non-root run that cannot create /var/log/fan-control, and the fact that
+#: the log is ephemeral is visible in the file it lands in.
+LOG_DIR = Path(os.environ.get("FAN_GUARD_LOG_DIR", "/var/log/fan-control"))
+LOG_PATH = LOG_DIR / "thermal-guard.log"
+FALLBACK_LOG_PATH = Path("/tmp/thermal_guard.log")
 
 HWMON_GLOB = "/sys/class/hwmon/hwmon*"
 CPU_BASE = Path("/sys/devices/system/cpu")
 INTEL_PSTATE = CPU_BASE / "intel_pstate"
+
+#: The kernel's throttle counters: cumulative since boot, so the *change*
+#: between two observations is the event.
+THROTTLE_PKG_PATH = CPU_BASE / "cpu0" / "thermal_throttle" / "package_throttle_count"
+THROTTLE_CORE_REL = Path("thermal_throttle") / "core_throttle_count"
+
+
+def read_throttle_counts() -> tuple[int | None, int | None]:
+    """Cumulative throttle events: (package, sum over cores).
+
+    Both are monotonic counters that reset at boot, so they are only
+    meaningful as a difference between two observations.
+    """
+    package = _read_int(THROTTLE_PKG_PATH)
+    core_total = 0
+    seen = False
+    for cpu in sorted(CPU_BASE.glob("cpu[0-9]*")):
+        value = _read_int(cpu / THROTTLE_CORE_REL)
+        if value is not None:
+            core_total += value
+            seen = True
+    return package, (core_total if seen else None)
 
 
 def _read_int(path: Path) -> int | None:
@@ -298,13 +334,22 @@ class ThermalGuard:
 
 
 def log(msg: str) -> None:
-    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    """Append to the durable event log, falling back to tmpfs.
+
+    The fallback is not silent: the line lands in a different file, and the
+    path is part of the log's meaning — a dataset that says where it was
+    written is a dataset whose durability is known.
+    """
+    line = f"[{time.strftime('%Y-%m-%dT%H:%M:%S')}] {msg}"
     print(line, flush=True)
-    try:
-        with open(LOG_PATH, "a") as f:
-            f.write(line + "\n")
-    except OSError:
-        pass
+    for path in (LOG_PATH, FALLBACK_LOG_PATH):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as f:
+                f.write(line + "\n")
+            return
+        except OSError:
+            continue
 
 
 def run_loop(guard: ThermalGuard) -> None:
@@ -325,6 +370,7 @@ def run_loop(guard: ThermalGuard) -> None:
         f"START warn={guard.th.warn_c} hot={guard.th.hot_c} "
         f"crit={guard.th.crit_c} emg={guard.th.emg_c} exit={guard.th.exit_c}"
     )
+    last_throttle: tuple[int | None, int | None] = (None, None)
     while True:
         pkg, gpu = guard.sample_temps()
         level = guard.evaluate()
@@ -338,6 +384,14 @@ def run_loop(guard: ThermalGuard) -> None:
         if level != last_level:
             log(f"LEVEL={level} pkg={pkg:.1f} gpu={gpu} apply_ok={ok}")
             last_level = level
+        # The throttle counters are the study's ground truth for "the machine
+        # was thermally throttling", and they only mean something stamped with
+        # a time. They are recorded when they move, not every tick: the
+        # counters are cumulative, so an unchanged value is an unchanged fact.
+        throttle = read_throttle_counts()
+        if throttle != last_throttle:
+            log(f"THROTTLE pkg={throttle[0]} core={throttle[1]}")
+            last_throttle = throttle
         time.sleep(guard.sample_interval)
 
 

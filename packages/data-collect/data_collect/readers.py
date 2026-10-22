@@ -243,6 +243,25 @@ def bt_present() -> bool | None:
     return r.returncode == 0
 
 
+def read_throttle_core_total() -> int | None:
+    """Sum of every CPU's ``core_throttle_count``.
+
+    The package counter answers "was the package throttled"; this one
+    answers "how much of the machine was throttling", which is the
+    distinction the study needs: a package event with one core hot is a
+    different thing from every core throttling.
+    """
+    base = Path("/sys/devices/system/cpu")
+    total = 0
+    seen = False
+    for cpu in sorted(base.glob("cpu[0-9]*")):
+        value = read_int(str(cpu / "thermal_throttle" / "core_throttle_count"))
+        if value is not None:
+            total += value
+            seen = True
+    return total if seen else None
+
+
 def read_all(names: list[str], tier: Tier, *, audio_seconds: float) -> dict[str, str]:
     """One tick across the requested tier. Returns string values for CSV."""
     from .sources import SOURCES
@@ -281,6 +300,8 @@ def read_all(names: list[str], tier: Tier, *, audio_seconds: float) -> dict[str,
             val = bt_present()
         elif src.name == "dthermal_flag":
             val = None  # filled by the runner, which sees both fan readings
+        elif src.name == "throttle_core":
+            val = read_throttle_core_total()
         elif src.derived:
             val = None
         elif src.kind.value == "temperature":

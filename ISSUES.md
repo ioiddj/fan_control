@@ -435,6 +435,8 @@ this project ends up with a model fit to a broken sensor.
 ### What is worth building
 
 1. **Observability / data collection (do first — everything else needs it).**
+   *(partly done 2026-10-22: the throttle counters are now durable and are
+   sampled as deltas — see the progress note below.)*
    A sampler writing one row per tick to a queryable store: EC level
    (`cooling_device{23,24}/cur_state`), `pwm1`/`pwm3`, `fan1_input`/`fan3_input`,
    package + per-core temps, GPU temp/util/power via `nvidia-smi`, disk temp,
@@ -461,6 +463,36 @@ this project ends up with a model fit to a broken sensor.
    the vibration spectrum rather than a threshold. This is where an online
    classifier genuinely beats a rule, and it is the thing that would tell you
    the fan needs replacing before it fails on a hot day.
+
+### Progress (2026-10-22) — the throttle counters are durable, and sampled as deltas
+
+The one series this machine actually had was the throttle event counter, and
+it was being thrown away:
+
+* The counters live in sysfs and reset at boot. Their *history* was written to
+  `/tmp/thermal_guard.log`, which is a **tmpfs** on this host, so the series
+  died with every reboot — silently, because nothing errored.
+* The log lines carried only a time, not a date, so a series spanning
+  midnight could not be placed on a timeline.
+
+Both are fixed:
+
+* The guard's event log is now `/var/log/fan-control/thermal-guard.log`,
+  outside tmpfs (`FAN_GUARD_LOG_DIR` overrides it; `/tmp` remains the
+  fallback for a run that cannot create the directory, and the file it lands
+  in says which). Each line is `[YYYY-MM-DDTHH:MM:SS]`.
+* The guard records the counters when they move: `THROTTLE pkg=… core=…`.
+  The per-core total is new — the package counter answers "was the package
+  throttled", the core total answers "how much of the machine was".
+* The collector now samples **both** throttle counters and records a
+  `*_delta` column for every counter: the raw value says "how many since
+  boot", the delta says "how many during this run". A reboot in the middle
+  of a run gives a delta of 0, not a negative number, because the events
+  before the reboot are already in the earlier row. The collector's schema
+  version went to 2; version-1 datasets stay readable.
+
+This is the legitimate half of the guard log. The invalid half — reading a
+level→temperature response curve out of it — remains invalid (012a).
 
 ### What is not worth building (and why)
 
@@ -590,6 +622,22 @@ experiment, not a log:
 this machine; it must be copied to `data/` before a reboot or it is gone. Its
 throttle counters remain the best available ground truth for "this machine was
 too hot" — that is a legitimate use, unlike the level→temp inference.
+
+**Progress (2026-10-22).** The durability half is fixed: the guard's event log
+now goes to `/var/log/fan-control/thermal-guard.log` (outside tmpfs; override
+with `FAN_GUARD_LOG_DIR`, with `/tmp` as the fallback for a run that cannot
+create the directory), and each log line carries an **ISO date** as well as a
+time — a time without a date cannot be placed on a timeline that crosses
+midnight, which is exactly when a long night of throttling ends.
+
+The log also now records the throttle counters themselves
+(`THROTTLE pkg=… core=…`) whenever they move, so the series is the legitimate
+use rather than the invalid one: the counters are the kernel's own record of
+"this machine was throttling", stamped with the time they were observed.
+
+**The invalid use stays invalid.** The level→temp table above is still
+reverse causation and must not be used as a response curve. Moving the log
+does not change what it is.
 
 **related:** ISS-012, CHG-007
 

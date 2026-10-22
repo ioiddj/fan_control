@@ -23,7 +23,14 @@ from .sources import columns_for, manifest_fields, sources_for
 
 #: Bumped when the column set or semantics change in a way that breaks
 #: comparability. Analysis refuses a version it does not know.
-SCHEMA_VERSION = 1
+#:
+#: Version 2 added the ``_delta`` columns for the cumulative counters (the
+#: throttle event counts). The old columns keep their meaning, so a
+#: version-1 dataset is still readable; it simply has no deltas.
+SCHEMA_VERSION = 2
+
+#: Schema versions this build can read.
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)
 
 
 @dataclass
@@ -199,6 +206,14 @@ def collect(cfg: RunConfig, *, repo: Path | None = None) -> int:
 
     cols = columns_for(cfg.tier)
     names = [c for c in cols if c not in ("ts_utc", "tier", "run_id", "tick", "elapsed_s")]
+    # The counters are cumulative since boot, so each one gets a delta
+    # column: the raw value says "how many since boot", the delta says "how
+    # many during this run". A reboot in the middle of a long run drops the
+    # raw counter back to zero — the delta is what stays meaningful.
+    counter_names = [
+        s.name for s in sources_for(cfg.tier) if s.kind.value == "counter"
+    ]
+    previous: dict[str, int] = {}
 
     _install_signal_handlers()
     man = write_manifest(out_dir, cfg, repo)
@@ -237,6 +252,22 @@ def collect(cfg: RunConfig, *, repo: Path | None = None) -> int:
                     "elapsed_s": f"{t0 - t_start:.3f}",
                 }
                 row.update({k: vals.get(k, "") for k in names})
+                # Deltas for the cumulative counters. A counter that went
+                # backwards (a reboot) contributes 0, not a negative number:
+                # the events before the reboot are in the previous row, and a
+                # negative delta would be a fiction.
+                for name in counter_names:
+                    raw = vals.get(name, "")
+                    delta = ""
+                    try:
+                        current = int(raw)
+                    except (TypeError, ValueError):
+                        current = None
+                    if current is not None:
+                        last = previous.get(name)
+                        delta = str(0 if last is None else max(0, current - last))
+                        previous[name] = current
+                    row[f"{name}_delta"] = delta
                 w.writerow({c: row.get(c, "") for c in cols})
                 fh.flush()
 
@@ -275,10 +306,11 @@ def validate_dataset(run_dir: Path) -> tuple[bool, str]:
         m = json.loads(man.read_text())
     except (OSError, ValueError) as f:
         return False, f"unreadable manifest: {f}"
-    if m.get("schema_version") != SCHEMA_VERSION:
+    version = m.get("schema_version")
+    if version not in SUPPORTED_SCHEMA_VERSIONS:
         return False, (
-            f"schema_version {m.get('schema_version')} != supported {SCHEMA_VERSION}; "
-            "regenerate or migrate rather than guess"
+            f"schema_version {version} is not one of "
+            f"{list(SUPPORTED_SCHEMA_VERSIONS)}; regenerate or migrate rather than guess"
         )
     for key in ("run_id", "tier", "columns", "sources", "commit", "machine"):
         if key not in m:

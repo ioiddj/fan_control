@@ -181,6 +181,9 @@ def build_registry() -> dict[str, Source]:
     add(Source("throttle_pkg", Kind.COUNT, "events", Tier.LIGHT, 0.1,
                "/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count",
                doc="monotonic package throttle events"))
+    add(Source("throttle_core", Kind.COUNT, "events", Tier.LIGHT, 0.1, None,
+               derived=True, doc="sum of every cpu's core_throttle_count; "
+                                 "monotonic throttle events"))
     add(Source("rpm_fault", Kind.PRESENCE, "bool", Tier.LIGHT, 0.1, None,
                derived=True, doc="1 if a fan reading exceeded the fan's own declared max "
                                  "(known sensor fault; flagged, never corrected)"))
@@ -243,14 +246,26 @@ def sources_for(tier: Tier) -> list[Source]:
 
 
 def columns_for(tier: Tier) -> list[str]:
-    """Header for a rows.csv at this tier, with provenance columns prepended."""
-    return [
+    """Header for a rows.csv at this tier, with provenance columns prepended.
+
+    Every counter also gets a ``_delta`` column: the counters are cumulative
+    since boot, so the raw value says "how many since boot" and the delta
+    says "how many *during this run*" — which is the quantity the study
+    actually needs, and the one that survives a reboot in the middle of a
+    long run (where the raw counter drops back to zero).
+    """
+    cols = [
         "ts_utc",
         "tier",
         "run_id",
         "tick",
         "elapsed_s",
-    ] + [s.name for s in sources_for(tier)]
+    ]
+    for s in sources_for(tier):
+        cols.append(s.name)
+        if s.kind is Kind.COUNT:
+            cols.append(f"{s.name}_delta")
+    return cols
 
 
 def manifest_fields(tier: Tier) -> dict[str, object]:
