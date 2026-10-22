@@ -58,9 +58,25 @@ def module_names(repo: Path) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument(
+        "--venv",
+        action="append",
+        default=None,
+        help="venv to retry failed imports in (repeatable). "
+             "Default: the venvs the gate uses, in order.",
+    )
     args = ap.parse_args()
     repo = Path(args.repo).resolve()
-    venv_python = repo / ".venv" / "bin" / "python3"
+    # The venvs the gate actually uses. A module that needs pip deps
+    # (textual, pyfiglet) cannot import under the system interpreter, so
+    # the retry has to happen in an environment that has them.
+    venv_roots = args.venv
+    if venv_roots is None:
+        venv_roots = [str(repo / ".venv-gui"), str(repo / ".venv")]
+    venv_pythons = [
+        Path(root) / "bin" / "python3" for root in venv_roots
+    ]
+    venv_pythons = [p for p in venv_pythons if p.exists()]
     # Running a script puts scripts/ on sys.path, not the member directories,
     # so the packages would not be importable without this.
     for member in sorted((repo / "packages").iterdir()):
@@ -75,7 +91,9 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 - report anything, judge later
             broken[name] = f"{type(exc).__name__}: {exc}"
 
-    if broken and venv_python.exists():
+    for venv_python in venv_pythons:
+        if not broken:
+            break
         # The venv has the pip deps; the member directories have to be on its
         # path too, because the packages are not installed into it.
         env = dict(os.environ)

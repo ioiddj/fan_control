@@ -128,7 +128,7 @@ fi
 # Autoflake and unused-import removal can delete an import that is only used
 # dynamically. A clean lint run is not proof the package still loads.
 step "import check"
-if /usr/bin/python3 scripts/check_imports.py --repo "$REPO"; then
+if /usr/bin/python3 scripts/check_imports.py --repo "$REPO" --venv "$VENV" --venv "$REPO/.venv"; then
   ok "imports"
 else
   fail "some modules do not import"
