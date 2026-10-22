@@ -134,6 +134,19 @@ else
   fail "some modules do not import"
 fi
 
+# ── one EC write path ────────────────────────────────────────────────────────
+# The cooling register is shared between the CPU and GPU fans, so a level
+# write of 0 stops the CPU fan. There used to be two implementations of that
+# write path — the control surface and a vendored daemon script — and they
+# disagreed. No unit test can catch that, because each copy was tested
+# against itself.
+step "one EC write path (no second implementation)"
+if /usr/bin/python3 scripts/check_ec_path.py --repo "$REPO"; then
+  ok "single EC write path"
+else
+  fail "the EC write path is not single"
+fi
+
 if [ "$QUICK" -eq 0 ]; then
   # ── types ──────────────────────────────────────────────────────────────────
   step "mypy (headless core)"

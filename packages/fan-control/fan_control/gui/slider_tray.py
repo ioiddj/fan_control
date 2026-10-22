@@ -124,25 +124,48 @@ def save_desired(state: dict[int, dict]) -> None:
 
 
 def apply_fan(idx: int, pwm: int, auto: bool = False) -> None:
+    """Apply one fan's duty through the package's single EC write path.
+
+    **Changed 2026-10-22 (ISS-010, ISS-011).** This used to write the
+    cooling register itself: dragging the GPU slider to 0 wrote
+    ``cur_state=0``, and because that register is *shared* it stopped the CPU
+    fan too. The request now goes through :mod:`fan_control.ec`, which knows
+    the register is shared and degrades a mixed "one fan off, another on"
+    request instead of honouring it.
+
+    The consequence is honest rather than convenient: the GPU slider at 0 no
+    longer stops the GPU fan, because the hardware cannot express that while
+    the CPU fan runs (ISS-009). It reports the dropped request instead.
+    """
+    from fan_control import ec
+
     hwmon = find_hwmon()
     if hwmon is None:
         return
-    if auto:
-        _rw(hwmon / f"pwm{idx}_enable", "2")
-        return
-    pwm = max(0, min(255, int(pwm)))
-    _rw(hwmon / f"pwm{idx}_enable", "1")
-    _rw(hwmon / f"pwm{idx}", str(pwm))
-    cd_path = None
-    for d in glob_glob(COOLING_GLOB):
-        if _read_str(Path(d) / "type") == f"dell-smm-fan{idx}":
-            cd_path = Path(d) / "cur_state"
-            break
-    if cd_path:
-        if pwm == 0:
-            _rw(cd_path, "0")
-        elif pwm >= 255:
-            _rw(cd_path, "2")
+    # The other fans' duties decide whether this one may be off, so the plan
+    # needs all of them: take them from the persisted state the enforcer holds.
+    state = load_desired()
+    fans: dict[int, int] = {}
+    for other, spec in state.items():
+        if spec.get("auto"):
+            fans[other] = -1
+        else:
+            fans[other] = max(0, min(255, int(spec.get("pwm", 0) or 0)))
+    fans[idx] = -1 if auto else max(0, min(255, int(pwm)))
+    plan = ec.plan(fans)
+    ec.apply_plan(str(hwmon), plan)
+    if plan.dropped:
+        _log_dropped(plan.notes)
+
+
+def _log_dropped(notes: list[str]) -> None:
+    """Report a request the shared register cannot express."""
+    for note in notes:
+        try:
+            sys.stderr.write(f"fan-control-slider: {note} (ISS-009)\n")
+            sys.stderr.flush()
+        except OSError:
+            pass
 
 
 def rpm_for(idx: int, pwm: int) -> str:

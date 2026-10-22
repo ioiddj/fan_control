@@ -84,6 +84,73 @@ def xvfb():
 
 
 @pytest.fixture
+def ec_bus(tmp_path, monkeypatch):
+    """A fake EC: a shared cooling register plus per-fan pwm registers, on disk.
+
+    Both per-fan cooling views resolve to the *same* directory, so a write
+    through either view moves both fans — which is the hardware truth on m15
+    R2 (ISS-010). The register is a real file, so a test asserts on the bytes
+    the write path actually produced rather than on which mock was called.
+    """
+    from fan_control import ec, hardware
+
+    hwmon = tmp_path / "hwmon"
+    hwmon.mkdir()
+    for idx in (1, 3, 5):
+        (hwmon / f"fan{idx}_input").write_text("0\n")
+        (hwmon / f"pwm{idx}").write_text("0\n")
+        (hwmon / f"pwm{idx}_enable").write_text("2\n")
+    cooling = tmp_path / "cooling_device23"
+    cooling.mkdir()
+    (cooling / "cur_state").write_text("0\n")
+
+    monkeypatch.setattr(ec, "find_cooling_device", lambda idx: cooling)
+    monkeypatch.setattr(hardware, "find_cooling_device", lambda idx: cooling)
+
+    writes: list[tuple[str, int]] = []
+    real_write = ec.write_int
+
+    def recording_write(path: Path, value: int) -> bool:
+        writes.append((path.name, value))
+        return real_write(path, value)
+
+    monkeypatch.setattr(ec, "write_int", recording_write)
+
+    class Bus:
+        def __init__(self) -> None:
+            self.hwmon = hwmon
+            self.cooling = cooling
+            self.writes = writes
+
+        @property
+        def level(self) -> int:
+            return int((cooling / "cur_state").read_text().strip())
+
+        @property
+        def level_writes(self) -> list[int]:
+            return [v for name, v in writes if name == "cur_state"]
+
+        def duty(self, index: int) -> int:
+            return int((hwmon / f"pwm{index}").read_text().strip())
+
+        def mode(self, index: int) -> int:
+            return int((hwmon / f"pwm{index}_enable").read_text().strip())
+
+        def pwm_writes(self) -> list[tuple[int, int]]:
+            """(fan, duty) for every pwm write, in order.
+
+            The ``pwmN_enable`` files are modes, not duties, and are excluded.
+            """
+            out: list[tuple[int, int]] = []
+            for name, value in writes:
+                if name.startswith("pwm") and "_enable" not in name and name[3].isdigit():
+                    out.append((int(name[3]), value))
+            return out
+
+    return Bus()
+
+
+@pytest.fixture
 def gui(xvfb, tmp_path):
     """A built SurfaceApp on the private display, with nothing real attached.
 

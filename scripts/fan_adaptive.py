@@ -83,6 +83,30 @@ def find_hwmon() -> Path | None:
     return None
 
 
+def _ec():
+    """The package's EC write path — the one implementation of it.
+
+    These legacy helpers used to write ``cur_state`` themselves, which is how
+    a second copy of the shared-register write path came to exist (ISS-010,
+    ISS-011). They now use the package's, so there is one place that knows the
+    register is shared.
+
+    Failing loudly is the point: a silent fallback to a local implementation
+    would recreate the defect.
+    """
+    member = Path(__file__).resolve().parent.parent / "packages" / "fan-control"
+    if member.is_dir() and str(member) not in sys.path:
+        sys.path.insert(0, str(member))
+    try:
+        from fan_control import ec
+    except ImportError as exc:
+        raise SystemExit(
+            f"cannot import fan_control.ec ({exc}); run this from the "
+            f"repository so the package is importable"
+        )
+    return ec
+
+
 def find_cooling_device(fan_index: int) -> Path | None:
     for d in sorted(glob.glob(COOLING_DEVICE_GLOB)):
         type_file = Path(d) / "type"
@@ -113,9 +137,8 @@ def write_auto(hwmon: Path, fan_index: int) -> None:
 
 
 def set_level(fan_index: int, level: int) -> None:
-    cd = find_cooling_device(fan_index)
-    if cd:
-        _write_int(cd / "cur_state", max(0, min(2, level)))
+    """Drive the shared EC level through the package's single write path."""
+    _ec().set_level(fan_index, level)
 
 
 def read_cpu_temp() -> float:

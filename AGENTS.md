@@ -15,8 +15,10 @@ A monorepo: four member projects under `packages/`, one `uv.lock`, one gate.
 | `packages/fanlab/` | the study stack (`fanlab`) + executed notebook |
 | `packages/data-collect/` | consent-gated thermal/perf collector + its applet |
 | `packages/fan-control/fan_control/ctl.py` | headless fanctl core (≤1000 lines, GNU-style CLI) |
+| `packages/fan-control/fan_control/enforce.py` | the fan daemon (root, `fan-enforcer.service`) |
+| `packages/fan-control/fan_control/ec.py` | the EC cooling register: the **only** writer of it |
 | `scripts/fanctl` | zero-install bootstrap → `fan_control.ctl:main` |
-| `scripts/fan_enforcer.py` | root enforcer (systemd `fan-enforcer.service`) |
+| `scripts/fan_enforcer.py` | compatibility shim → `fan_control.enforce` (no logic) |
 | `scripts/fan_{daemon,adaptive}.py` | older / circuit-breaker helpers |
 | `tests/` | repo-level pytest (installer contract, git mirror) |
 | `HARDWARE_NOTES.md` | shared-PWM quirks + emergency workflow |
@@ -26,10 +28,41 @@ A monorepo: four member projects under `packages/`, one `uv.lock`, one gate.
 numpy-1.x-compiled and cannot run against numpy 2.x. The workspace declares
 the members and pins the versions; the environments that run them stay split.
 
-**The enforcer is deliberately a standalone script**, not a module of the
-package: it is installed to `/usr/local/lib/fan-control/` and run from there by
-a boot-time unit, which cannot depend on anything in the encrypted home.
-Folding it into the package is ISS-011 item 1, held behind ISS-010.
+**The daemon is a module of the package**, and the EC write path has exactly
+one implementation.
+
+> **SUPERSEDED 2026-10-22.** This used to read: *"The enforcer is
+> deliberately a standalone script, not a module of the package: it is
+> installed to `/usr/local/lib/fan-control/` and run from there by a boot-time
+> unit, which cannot depend on anything in the encrypted home. Folding it into
+> the package is ISS-011 item 1, held behind ISS-010."*
+>
+> The reason it was folded is the reason it was once separate: there were
+> **two** implementations of the EC write path, and they disagreed. The
+> control surface (`hardware.apply_fans`) wrote the off-fan's `cur_state=0`
+> *after* the on-fan's duty, so `fanctl apply` with the GPU-off profile
+> stopped the **CPU fan** on the shared register — while the daemon, which
+> had been written to prevent exactly that, did not. The GUI slider tray had
+> a third copy, which zeroed the CPU fan when the GPU slider was dragged to 0.
+>
+> What is true now:
+>
+> * `fan_control.ec` is the only module that writes the cooling register.
+>   `scripts/check_ec_path.py` (a gate) fails if a second one appears, and it
+>   reads the AST, so a mention in a docstring is not a write and a path
+>   bound to a name and written later *is* one.
+> * `fan_control.enforce` is the daemon; `fan-enforcer.service` runs
+>   `/opt/fan-control/.venv/bin/python -m fan_control.enforce`, so the code
+>   that runs is the code that was installed, and it still lives outside the
+>   encrypted home — the boot-time constraint that motivated the split.
+> * `scripts/fan_enforcer.py` is a shim that delegates and holds no logic.
+>   The installer **removes** the vendored copy at
+>   `/usr/local/lib/fan-control/fan_enforcer.py` rather than refreshing it.
+>
+> The live cutover lands with the next deb install, which has not been
+> performed. Until then the vendored copy is still on disk (nothing runs it)
+> and the unit still points at it — the transitional state is reported, not
+> hidden.
 
 ## Fanctl (agent + human)
 

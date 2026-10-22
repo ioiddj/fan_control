@@ -23,7 +23,8 @@ UDEV = REPO / "scripts" / "60-fan-control.rules"
 
 
 def test_every_file_the_installer_needs_is_in_the_repo():
-    for path in (UNIT_SRC, INSTALL, UDEV, REPO / "scripts" / "fan_enforcer.py",
+    for path in (UNIT_SRC, INSTALL, UDEV,
+                 REPO / "packages" / "fan-control" / "fan_control" / "enforce.py",
                  REPO / "scripts" / "uninstall.sh"):
         assert path.exists(), f"installer references missing {path}"
 
@@ -35,8 +36,17 @@ def test_unit_executes_nothing_from_the_encrypted_home():
         f"ExecStart points into the encrypted home, which is unreadable at "
         f"boot: {exec_line}"
     )
-    assert "/usr/local/lib/fan-control/" in exec_line, (
-        "the enforcer must run from its installed location, not the checkout"
+    assert "fan_control.enforce" in exec_line, (
+        "the daemon must run as the package module, so there is one "
+        f"implementation of the EC write path: {exec_line}"
+    )
+    assert "fan_enforcer.py" not in exec_line, (
+        "the unit must not run a vendored copy of the daemon; a second copy "
+        f"is the defect ISS-011 describes: {exec_line}"
+    )
+    assert "/opt/fan-control/" in exec_line, (
+        "the daemon must run from its installed location, not the checkout: "
+        f"{exec_line}"
     )
 
 
@@ -107,42 +117,75 @@ def test_installers_default_intent_matches_the_spine_format():
 
 # ── installed-but-stale ─────────────────────────────────────────────────────
 #
-# `fan-enforcer.service` runs a hand-vendored copy from /usr/local/lib, not the
-# checkout (see test_unit_executes_nothing_from_the_encrypted_home -- the
-# ecryptfs home is unreadable at boot). That is the right trade for a boot unit,
-# but it means the artefact actually executing can drift from the code under
-# review, and nothing catches it: the service starts happily on a month-old
-# enforcer while every test in this repo passes against the checkout.
+# `fan-enforcer.service` runs the *installed package*, not the checkout (see
+# test_unit_executes_nothing_from_the_encrypted_home -- the ecryptfs home is
+# unreadable at boot). That is the right trade for a boot unit, but it means
+# the artefact actually executing can drift from the code under review, and
+# nothing catches it: the service starts happily on a month-old enforcer while
+# every test in this repo passes against the checkout.
 #
 # ISS-011 lists this as the gate that would have made "installed but stale" a
 # CI failure instead of a production surprise. Resolve the installed path from
 # the unit rather than hardcoding it, so moving the artefact does not silently
 # disable the check.
 
-INSTALLED_HINT = "/usr/local/lib/fan-control/fan_enforcer.py"
+SOURCE = REPO / "packages" / "fan-control" / "fan_control" / "enforce.py"
 
 
-def _installed_enforcer_path() -> Path | None:
-    """Path the unit actually executes, if the file is present on this host."""
+def _installed_daemon_module() -> Path | None:
+    """The daemon module the unit actually executes, if it is on this host."""
     text = UNIT_SRC.read_text()
     exec_line = next(ln for ln in text.splitlines() if ln.startswith("ExecStart="))
     tokens = exec_line.split()
-    # ExecStart=/usr/bin/python3 /usr/local/lib/fan-control/fan_enforcer.py
-    candidates = [Path(t) for t in tokens[1:] if t.endswith(".py")]
-    for path in candidates:
-        if path.exists():
-            return path
+    # ExecStart=/opt/fan-control/.venv/bin/python -m fan_control.enforce
+    venv = None
+    for token in tokens:
+        if token.endswith("/bin/python"):
+            venv = Path(token).parent.parent
+    if venv is None:
+        return None
+    for candidate in sorted(venv.glob("lib/python*/site-packages/fan_control/enforce.py")):
+        if candidate.exists():
+            return candidate
     return None
 
 
-def test_installed_enforcer_matches_the_checkout():
+def test_installed_daemon_matches_the_checkout():
     """The running artefact must be byte-identical to the reviewed source."""
-    installed = _installed_enforcer_path()
+    installed = _installed_daemon_module()
     if installed is None:
-        pytest.skip(f"enforcer not installed at {INSTALLED_HINT} on this host")
-    source = REPO / "scripts" / "fan_enforcer.py"
-    assert installed.read_bytes() == source.read_bytes(), (
-        f"installed enforcer {installed} differs from {source}; the service is "
+        pytest.skip("the daemon package is not installed on this host")
+    assert installed.read_bytes() == SOURCE.read_bytes(), (
+        f"installed daemon {installed} differs from {SOURCE}; the service is "
         f"running stale code. Reinstall with scripts/install.sh before trusting "
-        f"any runtime observation of the enforcer."
+        f"any runtime observation of the daemon."
+    )
+
+
+def test_no_vendored_daemon_copy_is_installed():
+    """A second implementation that the unit *executes* is the defect.
+
+    A copy sitting on disk that nothing runs is a transitional state of the
+    live machine, not a live second implementation: the cutover that removes
+    it is the deb install, and it has not happened on this host yet. So the
+    test fails only when the unit would run the copy, and otherwise reports
+    the leftover explicitly rather than hiding it.
+    """
+    legacy = Path("/usr/local/lib/fan-control/fan_enforcer.py")
+    if not legacy.exists():
+        pytest.skip("no vendored daemon copy on this host")
+    text = UNIT_SRC.read_text()
+    exec_line = next(ln for ln in text.splitlines() if ln.startswith("ExecStart="))
+    if "fan_enforcer.py" in exec_line:
+        pytest.fail(
+            f"the unit still runs the vendored copy {legacy}; that is a second "
+            f"implementation of the EC write path (ISS-011)"
+        )
+    install_text = INSTALL.read_text()
+    assert "rm -f" in install_text and "ENFORCER_DST" in install_text, (
+        "the installer must remove the vendored copy, not refresh it"
+    )
+    pytest.skip(
+        f"{legacy} is still on disk but nothing runs it; the deb install "
+        f"(scripts/build-deb.sh --install) removes it"
     )

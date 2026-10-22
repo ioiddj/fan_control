@@ -8,6 +8,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .ec import (  # noqa: F401 - re-exported: these names are this module's API
+    COOLING_DEVICE_GLOB,
+    Plan,
+    apply_plan,
+    find_cooling_device,
+    get_level,
+    plan,
+    read_int as _read_int,
+    read_str as _read_str,
+    set_level,
+    write_int as _write_int,
+)
+
 HWMON_GLOB = "/sys/class/hwmon/hwmon*"
 I8K_PATH = Path("/sys/devices/platform/i8042/psaux")
 MODULE_NAME = "dell_smm_hwmon"
@@ -58,19 +71,9 @@ class FanError(Exception):
     """Raised when a fan operation fails."""
 
 
-def _read_int(path: Path) -> Optional[int]:
-    try:
-        return int(path.read_text().strip())
-    except (FileNotFoundError, ValueError, PermissionError, OSError):
-        return None
-
-
-def _write_int(path: Path, value: int) -> bool:
-    try:
-        path.write_text(str(value))
-        return True
-    except (FileNotFoundError, PermissionError, OSError):
-        return False
+# The sysfs primitives live in fan_control.ec: the EC write path must have one
+# implementation, not one per caller (ISS-011). They are imported at the top of
+# this module under the names this module has always used.
 
 
 def is_root() -> bool:
@@ -170,13 +173,6 @@ def discover() -> SystemState:
     return state
 
 
-def _read_str(path: Path) -> Optional[str]:
-    try:
-        return path.read_text().strip()
-    except (FileNotFoundError, PermissionError, OSError):
-        return None
-
-
 def set_pwm(hwmon_path: str, fan_index: int, value: int) -> bool:
     """Set a fan's PWM duty cycle (0-255)."""
     path = Path(hwmon_path) / f"pwm{fan_index}"
@@ -235,37 +231,20 @@ def set_fan_max(hwmon_path: str, fan_index: int) -> bool:
 # are exposed by the kernel as thermal cooling devices named
 # "dell-smm-fan<i>" and are more reliable than raw pwm writes on hardware
 # where intermediate duty cycles don't work.
-
-COOLING_DEVICE_GLOB = "/sys/class/thermal/cooling_device*"
-
-
-def find_cooling_device(fan_index: int) -> Optional[Path]:
-    """Find the cooling device backing fan <fan_index> (dell-smm-fan<i>)."""
-    import glob as globmod
-
-    for cd in sorted(globmod.glob(COOLING_DEVICE_GLOB)):
-        type_file = Path(cd) / "type"
-        dev_type = _read_str(type_file)
-        if dev_type == f"dell-smm-fan{fan_index}":
-            return Path(cd)
-    return None
+#
+# The register behind those views is SHARED between fan1 and fan3, and the
+# write path lives in fan_control.ec so that there is exactly one of them
+# (ISS-010, ISS-011).
 
 
 def set_fan_level(hwmon_path: str, fan_index: int, level: int) -> bool:
     """Set a fan's discrete EC level (0=off, 1=medium, 2=full)."""
-    level = max(0, min(2, level))
-    cd = find_cooling_device(fan_index)
-    if cd is None:
-        return False
-    return _write_int(cd / "cur_state", level)
+    return set_level(fan_index, level)
 
 
 def get_fan_level(fan_index: int) -> Optional[int]:
     """Read a fan's current discrete EC level, if exposed."""
-    cd = find_cooling_device(fan_index)
-    if cd is None:
-        return None
-    return _read_int(cd / "cur_state")
+    return get_level(fan_index)
 
 
 def apply_preset(hwmon_path: str, preset: dict[int, int]) -> bool:
@@ -299,60 +278,16 @@ def apply_fans(hwmon_path: str, fans: dict[int, int]) -> bool:
 
     ``fans``: fan_index -> pwm (-1 auto, 0 off, 1-255 duty).
 
-    Write order matters on m15 R2 (same as fan_daemon GOOD config):
-    on-fans first (fan1 last among them), then off-fans with pwm=0 and
-    cooling level 0. A grinding GPU fan can be held at the EC floor
-    (~500 rpm) without killing CPU cooling. Never command fan1 off
-    while another fan must stay on.
+    This delegates to :func:`fan_control.ec.apply_plan`, which is the single
+    implementation of the EC write path. It used to have its own copy, and
+    the copy disagreed with the daemon's: it wrote the off-fan's
+    ``cur_state=0`` *after* the on-fan's duty, so ``fanctl apply`` with the
+    GPU-off profile zeroed the **CPU fan** on the shared register — ISS-010
+    reached through the control surface instead of the daemon.
     """
     if not fans:
         return False
-
-    autos = [i for i, v in fans.items() if v < 0]
-    offs = [i for i, v in fans.items() if v == 0]
-    on = {i: v for i, v in fans.items() if v > 0}
-
-    # Refuse CPU-off while any other fan is commanded on.
-    if 1 in offs and on:
-        offs = [i for i in offs if i != 1]
-        # leave fan1 out of offs — do not zero the CPU fan here
-        on.setdefault(1, 255)
-
-    # Auto-only profile
-    if not offs and not on:
-        ok = True
-        for i in autos:
-            ok = set_auto(hwmon_path, i) and ok
-        return ok
-
-    ok = True
-    if on:
-        # On-fans first; fan1 last so CPU duty wins a shared write.
-        for i in sorted(on, key=lambda x: (x == 1, x)):
-            duty = on[i]
-            set_manual(hwmon_path, i, True)
-            ok = set_pwm(hwmon_path, i, duty) and ok
-            if duty >= 255:
-                set_fan_level(hwmon_path, i, 2)
-
-    if offs and on:
-        # Partial off: after on-fans are driven, park off-fans at 0.
-        for i in sorted(offs):
-            set_manual(hwmon_path, i, True)
-            ok = set_pwm(hwmon_path, i, 0) and ok
-            set_fan_level(hwmon_path, i, 0)
-    elif offs and not on:
-        # Everyone off (or off + auto only) — safe to zero the bus.
-        for i in sorted(offs):
-            set_manual(hwmon_path, i, True)
-            ok = set_pwm(hwmon_path, i, 0) and ok
-            set_fan_level(hwmon_path, i, 0)
-
-    for i in autos:
-        # Auto after manual would flip the shared EC — skip when mixed.
-        if not on and not offs:
-            set_auto(hwmon_path, i)
-    return ok
+    return apply_plan(hwmon_path, plan(fans))
 
 
 # ── CPU frequency control (intel_pstate) ─────────────────────────────────

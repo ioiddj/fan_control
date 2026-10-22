@@ -26,7 +26,6 @@ from typing import Any, Callable, Optional, cast
 
 from . import config, hardware, intent
 from . import __version__
-from .paths import repo_root
 
 PROGRAM = "fanctl"
 # Single source of truth: the package manifest. The version used to be
@@ -906,12 +905,11 @@ def cmd_enforcer(args: argparse.Namespace) -> int:
         return EX_OK
 
     if action == "once":
-        script = repo_root() / "scripts" / "fan_enforcer.py"
-        if not script.exists():
-            return _die(f"missing {script}")
+        # The daemon is a module of this package, not a vendored script, so
+        # there is one implementation of the EC write path (ISS-011).
         try:
             proc = subprocess.run(
-                [sys.executable, str(script), "--once"],
+                [sys.executable, "-m", "fan_control.enforce", "--once"],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -920,7 +918,7 @@ def cmd_enforcer(args: argparse.Namespace) -> int:
             return _die(str(e))
         if proc.returncode != 0:
             sys.stderr.write(proc.stderr or "")
-            return _die(f"fan_enforcer --once failed ({proc.returncode})")
+            return _die(f"fan_control.enforce --once failed ({proc.returncode})")
         print(proc.stdout.strip() or "enforcer once: ok")
         _log("enforcer once")
         return EX_OK

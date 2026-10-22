@@ -548,3 +548,69 @@
     were repaired in place, and the editable installs were re-pointed at the
     new member directories.
 - **related:** ISS-011, ISS-015
+
+## CHG-016 — one EC write path: the daemon is a package module
+
+- **scope:** `project` · **status:** `applied` · **kind:** `package` · **date:** 2026-10-22
+- **subject:** `refactor(fan_control): fold the daemon into the package; one writer of the shared cooling register`
+- **how:**
+  - New `packages/fan-control/fan_control/ec.py` owns the shared EC cooling
+    register: the sysfs primitives, the shared-level planner (`plan`) and the
+    write sequence (`apply_plan`). The rule it encodes: **a level write of 0
+    is never allowed while any fan wants duty**, because the register is
+    shared and the CPU fan dies with it.
+  - New `packages/fan-control/fan_control/enforce.py` is the daemon: hwmon
+    discovery, intent reading through `fan_control.intent` (the single
+    precedence, so the legacy `~/.config` copy cannot win again), the
+    planner, and the 1.5 s loop.
+  - `fan_control.hardware.apply_fans` now delegates to `ec.apply_plan`. It
+    used to have its own copy, and **its copy was the one that stopped the
+    CPU fan**: it wrote the off-fan's `cur_state=0` after the on-fan's duty,
+    so `fanctl apply --profile "Broken GPU Fan"` zeroed the CPU fan on the
+    shared register until the daemon's next tick. The daemon refused exactly
+    that, and each copy was tested against itself.
+  - `packages/fan-control/fan_control/gui/slider_tray.py` no longer writes
+    `cur_state` itself; dragging the GPU slider to 0 used to write level 0
+    and stop the CPU fan. It now goes through the planner, which drops the
+    request the register cannot express and says so.
+  - `scripts/fan_daemon.py` and `scripts/fan_adaptive.py` route their level
+    write through `fan_control.ec` instead of their own copies.
+  - `scripts/fan_enforcer.py` is now a shim that delegates and holds no
+    logic. `scripts/fan-enforcer.service` runs
+    `/opt/fan-control/.venv/bin/python -m fan_control.enforce` — outside the
+    encrypted home, as the boot-time constraint requires.
+  - `scripts/install.sh` **removes** the vendored copy at
+    `/usr/local/lib/fan-control/fan_enforcer.py` rather than refreshing it,
+    and the health check now compares the *installed package module* with the
+    working copy.
+  - New gate `scripts/check_ec_path.py`, wired into `scripts/check.sh`:
+    exactly one module may write the register, the shim must hold no logic,
+    and the unit must run the package module and pin `FAN_DESIRED_STATE`. It
+    parses the AST, so a `cur_state` mention in a docstring is not a write
+    while a path bound to a name and written later is.
+- **verify:**
+  - `./scripts/check.sh` → **9 gates passed**, nothing skipped (was 8): the
+    new EC-write-path gate is included.
+  - The new gate was shown able to fail: a second writer injected into
+    `slider_tray.py` (both the direct-path and the bound-name form) turned
+    it red, naming the file; reverting turned it green.
+  - `packages/fan-control/tests/test_ec.py` — 19 tests, including one that
+    asserts the control surface and the daemon produce **the same write
+    sequence** for the same intent. They did not before.
+  - Two existing tests in `test_profiles.py` asserted the old behaviour
+    ("off-fan written last", "level 0 for the off fan") and were rewritten
+    against the corrected invariant, with the supersession recorded in the
+    docstrings.
+- **reverse:** revert this commit; restore the vendored script in
+  `install.sh`, the old unit `ExecStart`, and `hardware.apply_fans`' own
+  body. The **live** system is untouched by this change: the deb install
+  that performs the cutover was deliberately not run (it restarts the
+  enforcer), so the running unit still executes the old vendored copy.
+- **side_effects:** `fanctl apply` with a GPU-off profile no longer zeroes
+  the CPU fan — the off request is dropped at the write path and reported
+  instead. The GPU slider at 0 is therefore inert while the CPU fan runs,
+  which is the hardware's limit (ISS-009), not a new bug; the honest UI is a
+  state selector, not a dial. `scripts/fan-gpu-off` and the slider tray
+  still write the legacy `~/.config` intent copy, which the daemon does not
+  read when `FAN_DESIRED_STATE` is pinned — a follow-up, not a change here.
+- **related:** ISS-010, ISS-011, ISS-009

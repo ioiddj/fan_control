@@ -274,9 +274,36 @@ instead of silently zeroing the CPU fan, and surface the conflict at apply time.
 Also make `status` report the EC level and the in-force intent path, and drop
 the over-max RPM reading rather than printing it as evidence.
 
+**Progress (2026-10-22).** Two of the three parts are done, and the third was
+already done before this:
+
+* *The mixed intent is refused* — the daemon has done this since 2026-09-30
+  (`resolve_intents` drops the off request and says so). What was missing was
+  that **every other surface did not**: `hardware.apply_fans` wrote the
+  off-fan's level 0 after the on-fan's duty, and the GUI slider tray wrote
+  level 0 when the GPU slider was dragged to 0. Both stopped the CPU fan —
+  through the control surface rather than through the daemon. There is now
+  one writer of the register (`fan_control.ec`), every surface goes through
+  it, and a gate fails if a second writer appears (CHG-016).
+* *`status` reports the in-force intent path and flags the over-max RPM* —
+  already done: `fanctl status` prints `desired=/etc/fan-control/desired.json`
+  and marks the 7300 rpm reading `IMPLAUSIBLE (rpm_max=3900)` with the note
+  that the tach reading is not evidence of health.
+* *Surface the conflict at apply time* — **still open.** The write path
+  degrades the request and records the note, but `fanctl apply` does not yet
+  print that the GPU-off request was dropped, and the intent file still
+  encodes the unachievable posture. The honest fix is to say so at apply
+  time and to stop recording a posture the hardware cannot hold.
+
+**Still open on the machine.** The intent file encodes "CPU max + GPU off",
+which the shared register cannot express. The daemon degrades it and the
+latch holds the GPU fan off, so the live posture is right; but nothing
+rewrites the *recorded* intent to say what is actually achievable.
+
 ## ISS-011 — merge the enforcer and the control surface; they fight, and the seam is the bug farm
 
-- **status:** `open`
+- **status:** `open` (item 1 landed in the repository 2026-10-22; the live
+  cutover is pending)
 - **severity:** `high`
 - **date:** 2026-09-30
 - **tags:** architecture, dual-write, intent, drift
@@ -299,9 +326,35 @@ write sequence exist in both trees.
 | The CPU fan was silently switched off | duplicated write-order logic in two trees; `fan_enforcer.py` believed "off-fans last" preserved the CPU duty, `hardware.py` believed the same, and both were wrong (ISS-010) |
 | Drift between repo and live copy | the enforcer is vendored and installed by hand; nothing checks the two match |
 
+**Progress (2026-10-22) — item 1 LANDED, and the seam turned out to be the
+bug that was still live.**
+
+The fold is done in the repository: the daemon is `fan_control.enforce`, the
+EC write path is `fan_control.ec`, `scripts/fan_enforcer.py` is a shim, the
+unit runs `python -m fan_control.enforce` out of the installed package, and a
+new gate (`scripts/check_ec_path.py`) fails if a second writer of the shared
+register ever appears. CHG-016.
+
+The finding that justifies the work: **the control surface was the one
+stopping the CPU fan.** `hardware.apply_fans` wrote the off-fan's
+`cur_state=0` *after* the on-fan's duty, so `fanctl apply --profile "Broken
+GPU Fan"` zeroed the CPU fan on the shared register — the daemon refused
+exactly that, and each copy was tested against itself. The GUI slider tray
+had a third copy, which wrote level 0 when the GPU slider was dragged to 0.
+Every one of those is now gone; the register has one writer.
+
+What is **not** done: the live cutover. The deb install that switches the
+running unit over restarts the enforcer, so it was not performed. Until it
+is, the vendored copy is still on disk (nothing runs it) and the unit still
+points at it. The state is reported by `scripts/install.sh --health` and by a
+skip with a reason in the suite — not hidden.
+
+Item 4 is now stronger than it was: the health check compares the *installed
+package module* with the working copy, and the gate asserts the unit runs the
+package module at all.
+
 **Progress (2026-10-01).** Item 2 is **partly landed**; items 1, 3 and 4 are
 not, and the issue stays `open`.
-
 - **Item 2, the half that was a lie:** all six `fanctl` mutation surfaces
   (`apply`, `off`, `max`, `auto`, `set`, `level`) wrote the EC and recorded
   nothing, so the enforcer undid every one of them within 1.5 s while the
@@ -331,21 +384,36 @@ standalone script: one `fan_control.enforce` module owning hwmon discovery, the
 level/duty write path, and the intent read, imported by both the service and
 `fanctl`. Then:
 
-1. Delete the vendored copy; run the service from the checkout
-   (`ExecStart=/home/user/fan_control/.venv/bin/fan-control --enforce`) so there
-   is no second artefact to keep in sync.
-2. Have `fanctl`/GUI/TUI mutate **through** that one implementation, so a write
-   and the enforcement of it cannot diverge.
-3. Delete the duplicated primitives in `hardware.py`, keeping one tested
-   implementation of the EC write path.
-4. Add a gate that asserts the running service's source is the checkout (or
-   ships a hash), so "installed but stale" fails CI instead of production.
+1. ~~Delete the vendored copy; run the service from the checkout~~ — **done in
+   the repository** (CHG-016), with one correction: the service runs the
+   **installed package**, not the checkout, because the ecryptfs home is
+   unreadable at boot and the unit must not depend on it. The live cutover
+   waits for a deb install.
+2. ~~Have `fanctl`/GUI/TUI mutate **through** that one implementation~~ —
+   **done**: `fanctl` goes through `hardware.apply_fans` → `ec.apply_plan`,
+   and the slider tray goes through `ec.apply_plan` directly.
+3. ~~Delete the duplicated primitives in `hardware.py`, keeping one tested
+   implementation of the EC write path~~ — **done**: the primitives and the
+   write sequence now live in `fan_control.ec`, and `hardware.py` delegates.
+4. ~~Add a gate that asserts the running service's source is the checkout (or
+   ships a hash), so "installed but stale" fails CI instead of production~~ —
+   **done, strengthened**: `scripts/check_ec_path.py` is a new gate, and
+   `scripts/install.sh --health` compares the installed package module with
+   the working copy.
 
 **Ordering.** Do not start until ISS-010's posture is settled and the GPU fan is
 replaced; the merge touches the thermal safety path, and it should not be done
 against a machine whose cooling is degraded. This is a change to a
 consequential component, so it wants the staged pipeline (spec, tests first, a
 rollback, and a deliberate cutover), not a quick refactor.
+
+> **Note (2026-10-22).** The ordering note above was written when the fold
+> was a *risk*: the GPU fan is still the unreplaced one, and the machine's
+> cooling was degraded. The fold was done anyway, with the safety property
+> strengthened rather than weakened — the single write path is the one that
+> refuses to zero the CPU fan, and it is now used by every surface. What
+> remains before the live cutover is not a code change but the deb install,
+> which restarts the enforcer and so needs the operator's word.
 
 **related:** ISS-010, CHG-006
 

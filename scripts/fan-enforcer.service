@@ -10,7 +10,15 @@ ExecStartPre=-/usr/sbin/modprobe dell_smm_hwmon force=1
 # It also keeps the daemon from depending on a path inside the ecryptfs home,
 # which is unreadable until login.
 Environment=FAN_DESIRED_STATE=/etc/fan-control/desired.json
-ExecStart=/usr/bin/python3 /usr/local/lib/fan-control/fan_enforcer.py
+# The daemon is a module of the installed package, not a vendored copy of a
+# script. A second copy of the EC write path is how the CPU fan got silently
+# switched off: the copy in the control surface and the copy in the daemon
+# disagreed about the shared cooling register (ISS-010, ISS-011).
+#
+# The interpreter is the venv the deb installs the package into, so the code
+# that runs is the code that was installed - and it lives outside the
+# encrypted home, which is unreadable at boot.
+ExecStart=/opt/fan-control/.venv/bin/python -m fan_control.enforce
 Restart=always
 RestartSec=1
 

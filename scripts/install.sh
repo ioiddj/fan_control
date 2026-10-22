@@ -25,7 +25,12 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG_DIR="$REPO/packages/fan-control"
 
 LIB_DIR="/usr/local/lib/fan-control"
+# Where the vendored copy of the daemon used to live. It is removed, not
+# refreshed: a second implementation of the EC write path is the defect
+# ISS-011 describes.
 ENFORCER_DST="$LIB_DIR/fan_enforcer.py"
+# The installed package the unit actually runs.
+PKG_VENV="/opt/fan-control/.venv"
 UNIT="/etc/systemd/system/fan-enforcer.service"
 UNIT_SRC="$REPO/scripts/fan-enforcer.service"
 STATE_DIR="/etc/fan-control"
@@ -94,9 +99,14 @@ health() {
   echo "fan-control health"
   echo
 
-  [ -f "$ENFORCER_DST" ] && ok "enforcer installed at $ENFORCER_DST" \
-                         || bad "enforcer missing at $ENFORCER_DST (not installed)"
-  [ -d "$STATE_DIR" ] && ok "state dir $STATE_DIR" || bad "state dir missing: $STATE_DIR"
+  if [ -f "$ENFORCER_DST" ]; then
+    bad "a second implementation of the daemon is installed at $ENFORCER_DST"
+    echo "           the daemon now lives in the package; a vendored copy is the"
+    echo "           defect ISS-011 describes. fix: sudo scripts/install.sh"
+  else
+    ok "no vendored daemon copy (the daemon is a package module)"
+  fi
+  if [ -d "$STATE_DIR" ]; then ok "state dir $STATE_DIR"; else bad "state dir missing: $STATE_DIR"; fi
   [ -f "$STATE_FILE" ] && ok "intent file present" || bad "intent file missing: $STATE_FILE"
   [ -f "$UNIT" ] && ok "unit file present" || bad "unit file missing: $UNIT"
   [ -f "$UDEV_RULE" ] && ok "udev rule present" || soft "udev rule missing: $UDEV_RULE"
@@ -104,15 +114,20 @@ health() {
   [ -f "$AUTOSTART" ] && ok "session autostart present" \
                       || soft "no session autostart; the tray will not appear"
 
-  # The drift check that matters most.
-  if [ -f "$ENFORCER_DST" ] && [ -f "$REPO/scripts/fan_enforcer.py" ]; then
-    if cmp -s "$ENFORCER_DST" "$REPO/scripts/fan_enforcer.py"; then
-      ok "installed enforcer matches the working copy"
+  # The drift check that matters most: the service runs the *installed*
+  # package, so the installed module and the working copy must agree.
+  local installed_module
+  installed_module="$(installed_daemon_module)"
+  if [ -n "$installed_module" ] && [ -f "$installed_module" ]; then
+    if cmp -s "$installed_module" "$REPO/packages/fan-control/fan_control/enforce.py"; then
+      ok "installed daemon module matches the working copy"
     else
-      bad "DRIFT: $ENFORCER_DST differs from $REPO/scripts/fan_enforcer.py"
+      bad "DRIFT: $installed_module differs from the working copy"
       echo "           the service runs the installed copy, so repo edits do nothing."
       echo "           fix: sudo scripts/install.sh"
     fi
+  else
+    soft "cannot locate the installed daemon module (venv not found under $PKG_DIR)"
   fi
 
   if command -v systemctl >/dev/null 2>&1; then
@@ -156,17 +171,43 @@ health() {
 # ── install ──────────────────────────────────────────────────────────────────
 
 require_sources() {
-  [ -f "$REPO/scripts/fan_enforcer.py" ] || die "missing $REPO/scripts/fan_enforcer.py"
+  [ -f "$REPO/packages/fan-control/fan_control/enforce.py" ] \
+    || die "missing packages/fan-control/fan_control/enforce.py"
   [ -f "$UNIT_SRC" ] || die "missing $UNIT_SRC"
   [ -f "$REPO/scripts/60-fan-control.rules" ] \
     || die "missing $REPO/scripts/60-fan-control.rules"
 }
 
-install_enforcer() {
-  # THE reason this script exists. Root-owned, outside the encrypted home.
-  run install -d -m 0755 -o root -g root "$LIB_DIR"
-  backup "$ENFORCER_DST"
-  run install -m 0755 -o root -g root "$REPO/scripts/fan_enforcer.py" "$ENFORCER_DST"
+# The daemon module as it is installed on this machine, or empty when it
+# cannot be found. The unit runs this file, so this is the thing that has to
+# match the working copy.
+installed_daemon_module() {
+  local candidate
+  for candidate in \
+    "$PKG_VENV"/lib/python*/site-packages/fan_control/enforce.py \
+    "$PKG_VENV"/lib/python*/dist-packages/fan_control/enforce.py \
+    /usr/lib/python3*/site-packages/fan_control/enforce.py; do
+    [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+  done
+  return 0
+}
+
+install_daemon_source() {
+  # The daemon is a module of the package, not a vendored script.
+  #
+  # There used to be a second copy of the EC write path at
+  # /usr/local/lib/fan-control/fan_enforcer.py, installed from here and run
+  # by the unit. Two copies is how the control surface and the daemon came to
+  # disagree about the shared cooling register — and the disagreement stopped
+  # the CPU fan (ISS-010, ISS-011). So the copy is removed, not refreshed.
+  if [ -f "$ENFORCER_DST" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY-RUN  would remove the legacy vendored copy $ENFORCER_DST"
+    else
+      run rm -f "$ENFORCER_DST"
+      log "removed the legacy vendored copy ($ENFORCER_DST)"
+    fi
+  fi
 }
 
 install_state_dir() {
@@ -305,9 +346,11 @@ main() {
   need_root "$@"
 
   log "repo=$REPO user=$CONTROLLING_USER home=$TARGET_HOME dry_run=$DRY_RUN"
-  install_enforcer
   install_state_dir
   install_unit
+  # After the unit, so the service is already running the package by the time
+  # the second implementation disappears.
+  install_daemon_source
   install_udev_and_sudoers
   install_autostart
   write_manifest
