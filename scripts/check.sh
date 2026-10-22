@@ -42,9 +42,19 @@ fail() { printf '    \033[31mFAIL\033[0m %s\n' "$1"; exit 1; }
 # and lives in .venv-sci (the system scipy is numpy-1.x-compiled and cannot run
 # against numpy 2.x), so it is run separately, with its own interpreter.
 MAIN_TESTS="packages/fan-control/tests packages/fanviz/tests packages/data-collect/tests tests"
-step "pytest (headless suite, no display)"
+# A venv may carry pytest as an importable module without a console script
+# (pip skips installing the script when the requirement is already satisfied
+# by system site-packages), so fall back to `python -m pytest` rather than
+# declaring the suite unrunnable.
+PYTEST=""
 if [ -x "$VENV/bin/pytest" ]; then
-  env -u DISPLAY "$VENV/bin/pytest" $MAIN_TESTS -q -m "not gui" \
+  PYTEST=("$VENV/bin/pytest")
+elif [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c "import pytest" 2>/dev/null; then
+  PYTEST=("$VENV/bin/python" -m pytest)
+fi
+step "pytest (headless suite, no display)"
+if [ ${#PYTEST[@]} -gt 0 ]; then
+  env -u DISPLAY "${PYTEST[@]}" $MAIN_TESTS -q -m "not gui" \
     || fail "pytest (headless)"
   ok "pytest (headless)"
 else
@@ -53,7 +63,7 @@ fi
 
 step "pytest (GUI suite, private Xvfb)"
 if command -v Xvfb >/dev/null 2>&1; then
-  env -u DISPLAY "$VENV/bin/pytest" $MAIN_TESTS -q -m gui \
+  env -u DISPLAY "${PYTEST[@]}" $MAIN_TESTS -q -m gui \
     || fail "pytest (gui)"
   ok "pytest (gui)"
 else
@@ -67,9 +77,15 @@ fi
 # system interpreter). If this venv is absent the analysis tests are SKIPPED
 # with a visible reason rather than silently passing.
 SCIVENV="$REPO/.venv-sci"
-step "pytest (analysis stack, .venv-sci)"
+SCIPYTEST=""
 if [ -x "$SCIVENV/bin/pytest" ]; then
-  "$SCIVENV/bin/pytest" packages/fanlab/tests -q || fail "analysis pytest"
+  SCIPYTEST=("$SCIVENV/bin/pytest")
+elif [ -x "$SCIVENV/bin/python" ] && "$SCIVENV/bin/python" -c "import pytest" 2>/dev/null; then
+  SCIPYTEST=("$SCIVENV/bin/python" -m pytest)
+fi
+step "pytest (analysis stack, .venv-sci)"
+if [ ${#SCIPYTEST[@]} -gt 0 ]; then
+  "${SCIPYTEST[@]}" packages/fanlab/tests -q || fail "analysis pytest"
   ok "pytest (analysis)"
 else
   printf '    \033[33mskip\033[0m analysis tests (%s absent; see packages/fanlab/README.md)\n' "$SCIVENV"

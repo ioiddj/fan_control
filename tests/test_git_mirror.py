@@ -83,9 +83,11 @@ def test_exports_full_history_to_a_clonable_git_repo(tmp_path: Path):
     c = subprocess.run(["git", "clone", "-q", str(mirror), str(cloned)],
                        capture_output=True, text=True, timeout=300)
     assert c.returncode == 0, c.stderr
-    assert (cloned / "data_collect" / "runner.py").is_file(), \
+    # The collector is a workspace member now; the mirror must carry the
+    # member, not the old top-level directory.
+    assert (cloned / "packages" / "data-collect" / "data_collect" / "runner.py").is_file(), \
         "cloned tree is missing the collector"
-    assert (cloned / "data_collect" / "CONSENT.md").is_file(), \
+    assert (cloned / "packages" / "data-collect" / "CONSENT.md").is_file(), \
         "cloned tree is missing the consent disclosure"
 
 
