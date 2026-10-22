@@ -1,66 +1,36 @@
-[project]
-name = "fan-control"
-version = "0.1.0"
-description = "Dell/Alienware fan control — TUI + GTK3 GUI + slider tray"
-readme = "README.md"
-requires-python = ">=3.11"
-dependencies = [
-    "pyfiglet>=1.0.4",
-    "textual>=0.40",
-    "textual-plotext>=1.0",
-]
+# Workspace root for the fan-control monorepo.
+#
+# There is no distribution here. The four projects live under packages/ and
+# are declared as workspace members, so one lockfile pins every dependency
+# across the whole repo and `uv lock` resolves them together.
+#
+# The two venvs the gate uses are NOT interchangeable, and the reason is
+# measured, not stylistic — see packages/fanlab/README.md. The GUI stack
+# needs apt PyGObject (--system-site-packages); the science stack needs
+# numpy<2, which the system scipy cannot coexist with. So the workspace
+# declares the members and pins the versions, while the environments stay
+# split. A member is installed into the venv that can actually run it.
 
-[project.optional-dependencies]
-# GUI uses system PyGObject / XApp / Cairo (not pip). Empty extra documents intent:
-#   sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-xapp-1.0 python3-xapp python3-cairo
-# Editable GUI dev: python3 -m venv .venv --system-site-packages
-gui = []
-dev = [
-    "pytest>=7.4.0",
-    "pytest-asyncio>=0.23.0",
-    "flake8>=6.0.0",
-    "mypy>=1.5.0",
-    "black>=23.0.0",
-]
+[tool.uv.workspace]
+members = ["packages/*"]
 
-[project.scripts]
-# The tray icon + control window is the primary surface. It runs on the system
-# interpreter because it needs PyGObject/XApp, which are apt packages rather
-# than pip installs. The TUI below needs the pip deps, so it runs from .venv.
-fan-control = "fan_control.gui.surface:main"
-fan-control-tui = "fan_control.app:main"
-fan-cli = "fan_control.cli:main"
-fan-ctl = "fan_control.ctl:main"
-fan-sample = "fan_control.sample:main"
-fan-control-tray = "fan_control.gui.tray:main"
-# Superseded by fan-control; kept because they are still installed entry points.
-
-[tool.uv]
-package = true
-
-
-[tool.setuptools.package-data]
-fan_control = ["ui/styles.tcss"]
-
-[tool.setuptools]
-# fanviz/ is a sibling project with its own pyproject — exclude from discovery
-packages = [
-    "fan_control",
-    "fan_control.ui",
-    "fan_control.gui",
-    "fan_control.gui.pages",
-]
-
-[build-system]
-requires = ["setuptools>=68.0"]
-build-backend = "setuptools.build_meta"
+[tool.uv.sources]
+fan-control = { workspace = true }
+fanviz = { workspace = true }
+fanlab = { workspace = true }
+fan-control-data-collect = { workspace = true }
 
 [tool.pytest.ini_options]
-# Repo root on sys.path so the suite runs in any interpreter, installed or not.
-# The GUI suite needs PyGObject (apt) and runs from .venv-gui, which is not an
-# editable install; without this it cannot import the package under test.
-pythonpath = ["."]
-testpaths = ["tests"]
+# Every package root, so a test can import the member it belongs to
+# without an install step. This is what the editable install did before
+# the workspace existed, and it keeps `pytest` runnable straight from a
+# checkout.
+pythonpath = [
+    "packages/fan-control",
+    "packages/fanviz",
+    "packages/fanlab",
+    "packages/data-collect",
+]
 addopts = "-p no:xonsh"
 markers = [
   "gui: needs a private Xvfb display; never touches the live session",

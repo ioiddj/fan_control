@@ -20,6 +20,9 @@
 set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The importable package lives in a workspace member, so this is the directory
+# that has to be on PYTHONPATH for `python3 -m fan_control...` to resolve.
+PKG_DIR="$REPO/packages/fan-control"
 
 LIB_DIR="/usr/local/lib/fan-control"
 ENFORCER_DST="$LIB_DIR/fan_enforcer.py"
@@ -251,7 +254,7 @@ Type=Application
 Name=Fan Control
 GenericName=Fan tray and control panel
 Comment=Tray icon for fan speed, profiles and thermal guard. Click for the control panel.
-Exec=env PYTHONPATH=$REPO /usr/bin/python3 -m fan_control.gui.surface
+Exec=env PYTHONPATH=$PKG_DIR /usr/bin/python3 -m fan_control.gui.surface
 Icon=indicator-sensors-fan
 Categories=System;HardwareSettings;
 Keywords=fan;cooling;tray;thermal;dell;alienware;

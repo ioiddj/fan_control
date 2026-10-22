@@ -6,15 +6,30 @@ fossil commit in-session (see global AGENTS “Version control”).
 
 ## Layout
 
+A monorepo: four member projects under `packages/`, one `uv.lock`, one gate.
+
 | Path | Role |
 |------|------|
-| `fan_control/ctl.py` | headless fanctl core (≤1000 lines, GNU-style CLI) |
+| `packages/fan-control/` | the app: CLI, hardware/EC, intent state, TUI, GTK surfaces |
+| `packages/fanviz/` | standalone fan-visualisation component library |
+| `packages/fanlab/` | the study stack (`fanlab`) + executed notebook |
+| `packages/data-collect/` | consent-gated thermal/perf collector + its applet |
+| `packages/fan-control/fan_control/ctl.py` | headless fanctl core (≤1000 lines, GNU-style CLI) |
 | `scripts/fanctl` | zero-install bootstrap → `fan_control.ctl:main` |
 | `scripts/fan_enforcer.py` | root enforcer (systemd `fan-enforcer.service`) |
 | `scripts/fan_{daemon,adaptive}.py` | older / circuit-breaker helpers |
-| `tests/` | pytest (unit + CLI contract) |
+| `tests/` | repo-level pytest (installer contract, git mirror) |
 | `HARDWARE_NOTES.md` | shared-PWM quirks + emergency workflow |
-| `fanviz/` | **ignored sibling** — own pyproject, not in this repo |
+
+**Two venvs, three members.** `.venv-gui` runs `fan-control`, `fanviz` and
+`data-collect`; `.venv-sci` runs `fanlab`, because the system scipy 1.11.4 is
+numpy-1.x-compiled and cannot run against numpy 2.x. The workspace declares
+the members and pins the versions; the environments that run them stay split.
+
+**The enforcer is deliberately a standalone script**, not a module of the
+package: it is installed to `/usr/local/lib/fan-control/` and run from there by
+a boot-time unit, which cannot depend on anything in the encrypted home.
+Folding it into the package is ISS-011 item 1, held behind ISS-010.
 
 ## Fanctl (agent + human)
 
@@ -95,7 +110,7 @@ fossil commit -m "subject" -- path/to/file ...
 
 ## Ignore (`.fossil-settings/ignore-glob`)
 
-`.venv/` `build/` `dist/` `*.egg-info/` `fanviz/` caches `*.fossil`
+`.venv*/` `build/` `dist/` `*.egg-info/` caches `*.fossil`
 `.fslckout` `.env*` `*.enc` `*.key` `*.pem` `nuitka-crash-report.xml`
 
 ## Project logs

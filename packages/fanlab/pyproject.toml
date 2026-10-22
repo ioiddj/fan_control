@@ -1,0 +1,28 @@
+[project]
+name = "fanlab"
+version = "0.1.0"
+description = "Fan-control study stack: dataset loading, cleaning and bearing-defect features"
+requires-python = ">=3.11"
+# numpy<2 is not a preference. The system scipy 1.11.4 is compiled against
+# numpy 1.x and cannot run against the installed numpy 2.5.3, so the whole
+# analysis stack must resolve to a numpy 1.x line. See packages/fanlab/README.md.
+dependencies = [
+    "numpy>=1.24,<2",
+    "pandas>=2.0",
+    "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "nbclient",
+    "nbformat",
+    "ipykernel",
+]
+
+[tool.setuptools]
+py-modules = ["fanlab"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"

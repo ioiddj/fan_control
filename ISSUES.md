@@ -202,8 +202,9 @@ duty-to-rpm curve exists to back it.
 
 | id | note |
 |----|------|
-| — | fanviz remains a separate untracked sibling until promoted into this repo |
+| — | ~~fanviz remains a separate untracked sibling until promoted into this repo~~ — **done**, CHG-015: it is now `packages/fanviz`, a tracked workspace member, and the duplicated `fan_control/gui/fan_viz.py` is deleted |
 | — | Full icon-theme browser deferred (G2/G5 OOS) — curated iconfilechooser only |
+| — | The Cinnamon applet hardcodes a checkout path (`$HOME/fan_control`), which no longer exists; it needs a per-machine setting |
 
 ## ISS-010 — the EC cooling level is SHARED: "CPU on, GPU off" is not expressible, and the enforcer silently turns the CPU fan off
 

@@ -459,3 +459,92 @@
   commands now base untouched fans on recorded intent, so a fan with no recorded
   intent still falls back to its live pwm.
 - **related:** ISS-011, ISS-010, ISS-013
+
+---
+
+## CHG-015 — monorepo: four member projects under packages/
+
+- **scope:** `project` · **status:** `applied` · **kind:** `package` · **date:** 2026-10-21
+- **subject:** `refactor(fan_control): consolidate the fan projects into a uv workspace monorepo`
+- **how:**
+  - The repository root became a **uv workspace root** (`[tool.uv.workspace]
+    members = ["packages/*"]`) with no distribution of its own, and one
+    `uv.lock` covering all four members. Four member projects now live under
+    `packages/`:
+    | Member | Distribution | Import | Was |
+    |---|---|---|---|
+    | `packages/fan-control` | `fan-control` | `fan_control` | repo root |
+    | `packages/fanviz` | `fanviz` | `fanviz` | excluded sibling, git-only |
+    | `packages/fanlab` | `fanlab` | `fanlab` | `analysis/fanlab.py` |
+    | `packages/data-collect` | `fan-control-data-collect` | `data_collect` | repo root |
+  - Each member carries its own `pyproject.toml`, its own tests
+    (`packages/<member>/tests/`) and its own assets. The import names are
+    unchanged (`fan_control`, `fanviz`, `data_collect`), so the live entry
+    points, the systemd unit and the deb keep working.
+  - `fanviz` is now a **tracked workspace member** rather than an excluded
+    sibling: removed `fanviz/*` from `.fossil-settings/ignore-glob`.
+  - The duplicated fan-visualisation widget was collapsed. `fan_control/gui/
+    fan_viz.py` (249 lines) was a near-copy of `fanviz/fan_widget.py` behind
+    an `ImportError` fallback; the fallback is gone, `fan-control` depends on
+    `fanviz`, and `fan_control/gui/fan_viz.py` is deleted. The dashboard now
+    renders `fanviz.fan_widget.FanWidget` — verified by importing the module
+    and asserting `FanViz.__module__ == "fanviz.fan_widget"`.
+  - `fanviz` no longer depends back on `fan_control`: `fanviz/fan_card.py`
+    imported `fan_control.gui.require_gtk`, which would have made a
+    standalone component library uninstallable on its own. It now uses
+    `fanviz/gtk.py`, a small local loader.
+  - The **two venvs stay split**, because the split is measured rather than
+    stylistic: the GUI stack needs apt PyGObject (`--system-site-packages`)
+    and the study stack needs `numpy<2`, which the system scipy 1.11.4
+    (numpy-1.x-compiled) cannot coexist with. The workspace declares the
+    members and pins the versions; the environments that run them stay
+    separate.
+  - `scripts/check.sh` now runs each member's suite in the venv that can run
+    it, and lints the whole workspace. `fanviz` was previously **excluded
+    from flake8** (`--extend-exclude=...,fanviz`), which hid ~86 findings of
+    pre-existing lint debt; all of it is fixed and the exclusion is gone.
+  - The version is now read from the package manifest in one place. It was
+    duplicated in `__init__.py` (`0.1.0`) and `ctl.py` (`0.2.0`) and had
+    drifted; both read `importlib.metadata` now.
+  - Added `scripts/build-deb.sh`: the deb ships the repository tree and
+    installs from it, so the layout is part of the package contract, and there
+    was no script in the repo to build it. It installs the three runtime
+    members together, because `fan-control` depends on `fanviz` and neither is
+    published to PyPI.
+- **reverse:** `fossil revert <this commit>` restores the previous layout.
+  The installed system is unaffected until the deb is reinstalled: the live
+  enforcer runs from `/usr/local/lib/fan-control/fan_enforcer.py` and the
+  installed tray runs from `/opt/fan-control`, neither of which this change
+  touches.
+- **verify:**
+  - `./scripts/check.sh` → **all 8 gates passed, exit 0** — 276 headless + 19
+    GUI + 20 analysis + notebook executes + flake8 + 59 module imports +
+    mypy + shellcheck. Nothing skipped: `.venv-sci` was built for the science
+    stack and `TOOLS_VENV` points at the venv carrying flake8 and mypy.
+  - Packaging: `scripts/build-deb.sh` produces a deb; extracted and installed
+    into a fresh venv, `fan-ctl --version` → `fanctl 0.1.0`, and `fan_control`,
+    `fanviz` and `data_collect` all import from the installed environment.
+  - The wheel contains 40 `fan_control` modules and `ui/styles.tcss`, and
+    declares `Requires-Dist: fanviz` rather than vendoring it.
+- **side_effects:**
+  - **The live install is not updated by this change.** The running enforcer
+    and the installed tray keep using `/usr/local/lib` and `/opt/fan-control`
+    respectively; the layout change lands on the next deb install. Reinstalling
+    it is a separate, deliberate step.
+  - The import root for the app moved from the repository root to
+    `packages/fan-control`. Anything that ran `python -m fan_control.*` with
+    `PYTHONPATH=$REPO` must use `packages/fan-control` instead; the in-repo
+    wrappers (`scripts/fanctl`, `scripts/grind-sample`, `scripts/fan-sample`,
+    `scripts/thermal-guard*`) were updated, and `scripts/install.sh` now
+    writes the new path into the autostart entry.
+  - `fan_control.gui.fan_viz` no longer exists. It was importable from the
+    installed package before; anything importing it directly must use
+    `fanviz.fan_widget.FanWidget` instead.
+  - `pip install .` at the repository root no longer installs anything: the
+    root is a virtual workspace. Install a member by path
+    (`pip install packages/fan-control`) or use `uv sync`.
+  - The `.venv`/`.venv-gui` console scripts had shebangs pointing at the
+    previous checkout path (`/home/user/fan_control`) and did not run. They
+    were repaired in place, and the editable installs were re-pointed at the
+    new member directories.
+- **related:** ISS-011, ISS-015

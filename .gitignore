@@ -1,0 +1,22 @@
+.venv*/
+__pycache__/
+*.pyc
+*.pyo
+dist/
+build/
+*.egg-info/
+.fslckout
+*.fossil
+.fossil-ignore
+
+# Project-tracking tool state: append-only JSONL event logs. Generated
+# data rather than source, unbounded growth, and each record embeds the
+# absolute host path of the machine that produced it.
+.projectcenter/
+
+# Collector output: datasets and run logs. Runtime data, not source.
+# Unanchored, so it is excluded wherever it lands — the collector writes
+# relative to the repository root, but a run started from inside a member
+# directory would write there instead.
+data/
+**/data/

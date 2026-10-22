@@ -41,8 +41,8 @@ through `fanctl` where it exits with status 3.
 
 ```bash
 python3 -m venv --system-site-packages .venv-gui
-.venv-gui/bin/pip install -e ".[dev]" pytest-asyncio
-.venv-gui/bin/pytest tests/ -q -m "not gui"
+.venv-gui/bin/pip install -e "packages/fan-control[dev]" pytest-asyncio
+.venv-gui/bin/pytest packages/fan-control/tests -q -m "not gui"
 ```
 
 ## Verify the installation

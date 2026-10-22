@@ -3,7 +3,7 @@
 set -euo pipefail
 SRC="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SRC")/.." && pwd)"
-export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${ROOT}/packages/fan-control${PYTHONPATH:+:$PYTHONPATH}"
 if [[ ${EUID} -eq 0 ]]; then
   exec /usr/bin/python3 -m fan_control.thermal_guard "$@"
 fi

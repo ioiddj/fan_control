@@ -37,13 +37,15 @@ ok()   { printf '    \033[32mok\033[0m   %s\n' "$1"; pass=$((pass + 1)); }
 fail() { printf '    \033[31mFAIL\033[0m %s\n' "$1"; exit 1; }
 
 # ── tests: headless suite, then GUI suite on a private Xvfb ─────────────────
+# The members run in the venv that can actually run them. fan-control,
+# fanviz and data-collect share the GUI venv; fanlab needs numpy/scipy/pandas
+# and lives in .venv-sci (the system scipy is numpy-1.x-compiled and cannot run
+# against numpy 2.x), so it is run separately, with its own interpreter.
+MAIN_TESTS="packages/fan-control/tests packages/fanviz/tests packages/data-collect/tests tests"
 step "pytest (headless suite, no display)"
 if [ -x "$VENV/bin/pytest" ]; then
-  # --ignore the analysis suite: it needs numpy/scipy/pandas, which live in
-  # .venv-sci (the system scipy is numpy-1.x-compiled and cannot run against
-  # numpy 2.x). It is run separately above, with its own interpreter.
-  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m "not gui" \
-    --ignore="$REPO/tests/test_fanlab.py" || fail "pytest (headless)"
+  env -u DISPLAY "$VENV/bin/pytest" $MAIN_TESTS -q -m "not gui" \
+    || fail "pytest (headless)"
   ok "pytest (headless)"
 else
   fail "no pytest at $VENV/bin/pytest - see the header of this script"
@@ -51,8 +53,8 @@ fi
 
 step "pytest (GUI suite, private Xvfb)"
 if command -v Xvfb >/dev/null 2>&1; then
-  env -u DISPLAY "$VENV/bin/pytest" tests/ -q -m gui \
-    --ignore="$REPO/tests/test_fanlab.py" || fail "pytest (gui)"
+  env -u DISPLAY "$VENV/bin/pytest" $MAIN_TESTS -q -m gui \
+    || fail "pytest (gui)"
   ok "pytest (gui)"
 else
   printf '    \033[33mskip\033[0m GUI suite (install xvfb)\n'
@@ -67,18 +69,18 @@ fi
 SCIVENV="$REPO/.venv-sci"
 step "pytest (analysis stack, .venv-sci)"
 if [ -x "$SCIVENV/bin/pytest" ]; then
-  "$SCIVENV/bin/pytest" tests/test_fanlab.py -q || fail "analysis pytest"
+  "$SCIVENV/bin/pytest" packages/fanlab/tests -q || fail "analysis pytest"
   ok "pytest (analysis)"
 else
-  printf '    \033[33mskip\033[0m analysis tests (%s absent; see analysis/README.md)\n' "$SCIVENV"
+  printf '    \033[33mskip\033[0m analysis tests (%s absent; see packages/fanlab/README.md)\n' "$SCIVENV"
 fi
 
 # The notebook must execute, not merely parse. A notebook that has never run is
 # not a result, and its claims are exactly the thing that goes stale silently.
-step "notebook executes (analysis/fan_study.ipynb)"
+step "notebook executes (packages/fanlab/fan_study.ipynb)"
 if [ -x "$SCIVENV/bin/python" ] && "$SCIVENV/bin/python" -c "import nbclient" 2>/dev/null; then
-  if "$SCIVENV/bin/python" scripts/run_notebook.py analysis/fan_study.ipynb "$REPO" \
-       >/dev/null 2>&1; then
+  if "$SCIVENV/bin/python" scripts/run_notebook.py \
+       packages/fanlab/fan_study.ipynb "$REPO" >/dev/null 2>&1; then
     ok "notebook"
   else
     fail "notebook did not execute cleanly"
@@ -87,12 +89,20 @@ else
   printf '    \033[33mskip\033[0m notebook (nbclient absent in %s)\n' "$SCIVENV"
 fi
 
-# ── lint, whole package ──────────────────────────────────────────────────────
-step "flake8 (whole package + tests)"
+# ── lint, whole workspace ────────────────────────────────────────────────────
+# A venv may carry flake8 as an importable module without a console script,
+# so fall back to `python -m flake8` rather than skipping the gate.
+FLAKE8=""
 if [ -x "$TOOLS/bin/flake8" ]; then
+  FLAKE8=("$TOOLS/bin/flake8")
+elif [ -x "$TOOLS/bin/python" ] && "$TOOLS/bin/python" -c "import flake8" 2>/dev/null; then
+  FLAKE8=("$TOOLS/bin/python" -m flake8)
+fi
+step "flake8 (whole workspace + tests)"
+if [ ${#FLAKE8[@]} -gt 0 ]; then
   # shellcheck disable=SC2086
-  "$TOOLS/bin/flake8" fan_control tests scripts --max-line-length="$MAXLEN" \
-    --extend-exclude=.venv,build,dist,fanviz || fail "flake8"
+  "${FLAKE8[@]}" packages tests scripts --max-line-length="$MAXLEN" \
+    --extend-exclude=.venv,build,dist || fail "flake8"
   ok "flake8"
 else
   printf '    \033[33mskip\033[0m flake8 (not at %s)\n' "$TOOLS/bin/flake8"
@@ -113,8 +123,9 @@ if [ "$QUICK" -eq 0 ]; then
   step "mypy (headless core)"
   if [ -x "$TOOLS/bin/mypy" ]; then
     # shellcheck disable=SC2086
-    "$TOOLS/bin/mypy" fan_control/intent.py fan_control/states.py \
-      fan_control/surface.py --ignore-missing-imports || fail "mypy"
+    "$TOOLS/bin/mypy" packages/fan-control/fan_control/intent.py \
+      packages/fan-control/fan_control/states.py \
+      packages/fan-control/fan_control/surface.py --ignore-missing-imports || fail "mypy"
     ok "mypy"
   else
     printf '    \033[33mskip\033[0m mypy\n'

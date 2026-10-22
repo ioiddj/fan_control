@@ -1,0 +1,28 @@
+[project]
+name = "fan-control-data-collect"
+version = "0.1.0"
+description = "Consent-gated thermal/perf collector for the fan-control study"
+requires-python = ">=3.11"
+# The collector is deliberately dependency-free: it must run on a machine that
+# is already hot, and it must not be able to break the cooling path. It talks
+# to the EC through the fan-control package (readers.py delegates the acoustic
+# features to fan_control.grind_detect so the two cannot disagree), which is
+# why fan-control is a dependency rather than a copy.
+dependencies = [
+    "fan-control",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+]
+
+[tool.setuptools]
+packages = ["data_collect"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.uv.sources]
+fan-control = { workspace = true }

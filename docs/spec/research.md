@@ -19,7 +19,7 @@ Ship a Cinnamon panel applet that (a) shows a minimal fan icon plus a user-templ
 | `pkexec` usage in current applet | repo | `applet.js:93` uses `pkexec` → prompts (this is the elevation bug) |
 | polkit `allow_active>yes` examples | `/usr/share/polkit-1/actions` | present (fwupd, cinnamon power, rtkit) — viable alternative |
 | thermal state schema | `/tmp/thermal_guard_state.json` | already has `level`, `actions.{max_perf,no_turbo,gpu_clock_pct,gpu_power_frac}`, `pkg_c`, `gpu_c`, `apply_ok` |
-| RPM readers | `fan_control/hardware.py` | `fan.rpm` from hwmon; shared-PWM zero duty → **always prefer RPM** |
+| RPM readers | `packages/fan-control/fan_control/hardware.py` | `fan.rpm` from hwmon; shared-PWM zero duty → **always prefer RPM** |
 
 Network searches were not required: platform APIs and icons are fully discoverable on-disk (offline-first). No third-party package needs to be added.
 

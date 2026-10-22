@@ -2,16 +2,19 @@
 # fanctl — headless emergency triage + control CLI (no TUI, no socket).
 #
 # Thin bootstrap so a source checkout works without `pip install`.
-# Implementation lives in fan_control/ctl.py (importable, tested).
+# Implementation lives in packages/fan-control/fan_control/ctl.py
+# (importable, tested).
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+# The package lives in a workspace member, not at the repo root, so the
+# import root is that member's directory.
+_PKG = Path(__file__).resolve().parents[1] / "packages" / "fan-control"
+if str(_PKG) not in sys.path:
+    sys.path.insert(0, str(_PKG))
 
 from fan_control.ctl import main  # noqa: E402
 

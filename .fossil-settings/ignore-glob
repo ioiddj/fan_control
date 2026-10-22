@@ -1,8 +1,9 @@
 .venv/*
+.venv-sci/*
+.venv-gui/*
 build/*
 dist/*
-fan_control.egg-info/*
-fanviz/*
+*.egg-info/*
 .mypy_cache/*
 .pytest_cache/*
 .projectcenter/*
@@ -17,5 +18,6 @@ nuitka-crash-report.xml
 *.enc
 *.key
 *.pem
-.venv/*
-.venv-gui/*
+data/*
+*/data/*
+*/*/data/*

@@ -3,5 +3,5 @@
 set -euo pipefail
 SRC="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SRC")/.." && pwd)"
-export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${ROOT}/packages/fan-control${PYTHONPATH:+:$PYTHONPATH}"
 exec sudo -n env PYTHONPATH="${PYTHONPATH}" /usr/bin/python3 -m fan_control.thermal_guard --once

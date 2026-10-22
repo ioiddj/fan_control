@@ -1,0 +1,27 @@
+[project]
+name = "fanviz"
+version = "0.1.0"
+description = "Standalone fan visualization component library — GTK3/Cairo"
+requires-python = ">=3.11"
+# No runtime dependency: the widget draws onto a Cairo context handed to it,
+# and the only GI import is a lazy `gi.repository.GLib` inside the animation
+# engine, which is reached only when a widget is attached to a live surface.
+# The GUI stack is an APT package; see the `gui` extra below.
+dependencies = []
+license = "AGPL-3.0-or-later"
+
+[project.optional-dependencies]
+# The GUI stack is an APT package, not a pip install — see the note in
+# packages/fan-control/pyproject.toml. Kept as an empty extra for the same
+# reason and so the two members document the constraint identically.
+gui = []
+dev = [
+    "pytest>=7.4",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["fanviz"]

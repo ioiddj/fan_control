@@ -67,7 +67,7 @@ datas += collect_data_files('textual')
 datas += collect_data_files('pyfiglet')
 datas += collect_data_files('plotext')
 # App stylesheet (Path(__file__).parent / "ui" / "styles.tcss")
-datas += [('fan_control/ui/styles.tcss', 'fan_control/ui')]
+datas += [('packages/fan-control/fan_control/ui/styles.tcss', 'fan_control/ui')]
 
 # ── Analysis ──
 a = Analysis(

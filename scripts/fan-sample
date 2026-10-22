@@ -2,7 +2,7 @@
 # fan-sample — zero-install bootstrap → fan_control.sample:main
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${ROOT}/packages/fan-control${PYTHONPATH:+:$PYTHONPATH}"
 # Prefer project venv (has deps), else system python (sample only needs stdlib).
 if [[ -x "${ROOT}/.venv/bin/python" ]]; then
   exec "${ROOT}/.venv/bin/python" -m fan_control.sample "$@"

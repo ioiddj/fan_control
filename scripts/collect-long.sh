@@ -30,13 +30,17 @@
 #   scripts/collect-long.sh stop
 #
 # Consent: requires DATA_COLLECT_CONSENT=1 in the environment for start, plus
-# the flags below. This is the same gate data_collect/consent.py enforces; this
-# script does not weaken it, it just makes the long-run invocation readable.
+# the flags below. This is the same gate
+# packages/data-collect/data_collect/consent.py enforces; this script does not
+# weaken it, it just makes the long-run invocation readable.
 
 set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$REPO/.venv/bin/python"
+# The collector is a workspace member now; run it from its own directory so
+# `python -m data_collect.runner` resolves without an install step.
+COLLECT_DIR="$REPO/packages/data-collect"
 PIDFILE="$REPO/data/.collect.pid"
 LOGDIR="$REPO/data/collect-logs"
 
@@ -118,10 +122,10 @@ cmd_stop() {
 
 cmd_start() {
   is_running && die "already running (pid $(cat "$PIDFILE")) — stop it first"
-  [ -x "$PY" ] || die "missing $PY — see data_collect/README.md for setup"
+  [ -x "$PY" ] || die "missing $PY — see packages/data-collect/README.md for setup"
   [ "${DATA_COLLECT_CONSENT:-}" = "1" ] \
     || die "refusing to start: DATA_COLLECT_CONSENT=1 is not set.
-     This collects sensors on this machine; see data_collect/CONSENT.md."
+     This collects sensors on this machine; see packages/data-collect/CONSENT.md."
 
   # Preflight: prove the gate refuses, so a silent bypass is caught before a
   # multi-day run starts.
@@ -157,7 +161,7 @@ cmd_start() {
   log "starting: tier=$TIER interval=${INTERVAL}s hours=$HOURS label=$LABEL"
   log "log: $log_file"
   # shellcheck disable=SC2086
-  ( cd "$REPO" && "$PY" -m data_collect.runner --tier "$TIER" --i-have-permission $CAMERA_OK \
+  ( cd "$COLLECT_DIR" && "$PY" -m data_collect.runner --tier "$TIER" --i-have-permission $CAMERA_OK \
       --interval "$INTERVAL" --duration "$(python3 -c "print(int($HOURS*3600))")" \
       --label "$LABEL" ) >>"$log_file" 2>&1 &
   echo $! > "$PIDFILE"

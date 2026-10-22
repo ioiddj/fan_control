@@ -1,0 +1,58 @@
+[project]
+name = "fan-control"
+version = "0.1.0"
+description = "Dell/Alienware fan control — TUI + GTK GUI + headless CLI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyfiglet>=1.0.4",
+    "textual>=0.40",
+    "textual-plotext>=1.0",
+    # The fan visualisation widget. It used to be duplicated inside this
+    # package with an ImportError fallback; it is a separate member now.
+    "fanviz",
+]
+
+[project.optional-dependencies]
+# The GUI stack is an APT package, not a pip install: PyGObject, XApp and
+# cairo are built against the system GTK and a pip wheel of PyGObject needs
+# build headers this project deliberately does not require. The venv that runs
+# the GUI is created with --system-site-packages so the apt build is visible.
+gui = []
+dev = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.23.0",
+    "flake8>=6.0.0",
+    "mypy>=1.5.0",
+    "black>=23.0.0",
+]
+
+[project.scripts]
+# The tray icon + control window is the primary surface. It runs on the system
+# interpreter because it needs PyGObject/XApp, which are apt packages rather
+# than pip installs. The TUI below needs the pip deps, so it runs from .venv.
+fan-control = "fan_control.gui.surface:main"
+fan-control-tui = "fan_control.app:main"
+fan-cli = "fan_control.cli:main"
+fan-ctl = "fan_control.ctl:main"
+fan-sample = "fan_control.sample:main"
+fan-control-tray = "fan_control.gui.tray:main"
+# Superseded by fan-control; kept because they are still installed entry points.
+
+[tool.setuptools.package-data]
+fan_control = ["ui/styles.tcss"]
+
+[tool.setuptools]
+packages = [
+    "fan_control",
+    "fan_control.ui",
+    "fan_control.gui",
+    "fan_control.gui.pages",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.uv.sources]
+fanviz = { workspace = true }

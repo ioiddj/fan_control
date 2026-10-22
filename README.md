@@ -1,13 +1,21 @@
 # fan_control — Alienware m15 R2 fan control
 
-Single project, not a monorepo. One Python package (`fan-control`) owns the
-headless CLI, hardware/EC primitives, GUI/TUI and shared state. The scientific
-study (`analysis/`, `.venv-sci`) is a separate stack using the same repository,
-but it is not a separate published package.
+A monorepo. Four projects share one repository, one `uv.lock` and one gate:
 
-`fanviz/` is an intentionally excluded sibling (`docs/spec` notes this); it has
-its own `pyproject.toml` and is git/fossil-ignored. Runtime data and build
-artifacts are not part of the project source.
+| Member | Distribution | Import | Role |
+|---|---|---|---|
+| `packages/fan-control` | `fan-control` | `fan_control` | headless CLI, hardware/EC, intent state, TUI, GTK surfaces |
+| `packages/fanviz` | `fanviz` | `fanviz` | standalone fan-visualisation component library (GTK3/Cairo) |
+| `packages/fanlab` | `fanlab` | `fanlab` | the study stack: dataset loading, cleaning, bearing-defect features |
+| `packages/data-collect` | `fan-control-data-collect` | `data_collect` | consent-gated thermal/perf collector and its Cinnamon applet |
+
+The venvs stay split, because the split is measured, not stylistic: the GUI
+stack needs apt PyGObject (`--system-site-packages`), and the study stack needs
+`numpy<2`, which the system scipy cannot coexist with. The workspace declares
+the members and pins their versions; the environments that run them stay
+separate. See `packages/fanlab/README.md`.
+
+Runtime data and build artifacts are not part of the project source.
 
 ## Core safety rule
 
@@ -21,23 +29,19 @@ refused (`fanctl` exits 3). The supported target is the
 
 | Path | Role |
 |---|---|
-| `fan_control/` | Python package: CLI, hardware/EC, intent state, TUI, GTK surfaces |
+| `packages/` | The four member projects (source, tests and assets for each) |
 | `scripts/` | Executables + zero-install wrappers (`fanctl`, enforcer unit, helpers) |
-| `tests/` | Unit and CLI contract tests |
+| `tests/` | Repo-level tests: the installer contract and the git mirror |
 | `docs/` | Manual, specs and research notes |
-| `analysis/` | Importable science stack + executed notebook |
-| `data_collect/` | Consent-gated thermal/perf collector and its Cinnamon applet |
-| `assets/` | Desktop entry, icons, Cinnamon applet, screenshots |
 | `data/` | Runtime/collected data (mostly ignored/extras) |
 | `build/`, `dist/` | Local packaging artifacts (not source) |
-| `fanviz/` | Ignored sibling project, not part of this repo |
 
 ## Common commands
 
 ```bash
 ./scripts/check.sh            # whole gate (tests, lint, imports, types, shell)
 ./scripts/check.sh --quick    # faster gates only
-.venv-gui/bin/pytest tests/ -q -m "not gui"
+.venv-gui/bin/pytest packages/fan-control/tests -q -m "not gui"
 fanctl triage
 fanctl status --json
 fanctl safety --profile "Broken GPU Fan"
@@ -95,9 +99,9 @@ sudo systemctl stop fan-enforcer.service
 ## Build from source
 
 ```bash
-.venv-gui/bin/pip install -e ".[dev]" pytest-asyncio
-.venv-gui/bin/pytest tests/ -q
-.venv-gui/bin/python -m build
+.venv-gui/bin/pip install -e "packages/fan-control[dev]" pytest-asyncio
+.venv-gui/bin/pytest packages/fan-control/tests -q
+.venv-gui/bin/python -m build packages/fan-control
 sudo scripts/install.sh --dry-run
 sudo scripts/install.sh
 ```

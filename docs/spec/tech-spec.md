@@ -14,8 +14,8 @@
 
 | Module | Role | Public exports |
 |--------|------|----------------|
-| `fan_control/label_format.py` | Pure display logic (SSOT for tokens/units/trend/health/meters) | `LABEL_TOKENS`, `unit_label`, `c_to_display`, `render_label`, `trend_of`, `health_light`, `meter_fill`, `DEFAULT_LABEL_TEMPLATE` |
-| `fan_control/panel_state.py` | Merge thermal-guard JSON + hwmon RPM + `desired.json` → one snapshot for the applet | `PanelState`, `FanMeter`, `collect_panel_state`, `main` (`--json`) |
+| `packages/fan-control/fan_control/label_format.py` | Pure display logic (SSOT for tokens/units/trend/health/meters) | `LABEL_TOKENS`, `unit_label`, `c_to_display`, `render_label`, `trend_of`, `health_light`, `meter_fill`, `DEFAULT_LABEL_TEMPLATE` |
+| `packages/fan-control/fan_control/panel_state.py` | Merge thermal-guard JSON + hwmon RPM + `desired.json` → one snapshot for the applet | `PanelState`, `FanMeter`, `collect_panel_state`, `main` (`--json`) |
 | `assets/cinnamon/fan-control@local/applet.js` | Thin consumer: settings bind, label render, popover widgets | (Cinnamon `main`) |
 | `assets/cinnamon/fan-control@local/settings-schema.json` | XletSettings schema (unit, template, icon, launch toggles) | keys below |
 | `scripts/thermal-guard-once` | Fixed-argv elevation wrapper (`sudo -n`) | CLI exit 0/1 |
@@ -184,7 +184,7 @@ menu:
 Planned paths — create with `NotImplementedError` bodies (G4 imports them):
 
 ```python
-# fan_control/label_format.py
+# packages/fan-control/fan_control/label_format.py
 DEFAULT_LABEL_TEMPLATE = "{cpu}°{unit} {rpm1}"
 LABEL_TOKENS = frozenset({...})
 
@@ -214,7 +214,7 @@ def meter_fill(rpm: int | None, *, max_rpm: int = 8000, segments: int = 5) -> in
 ```
 
 ```python
-# fan_control/panel_state.py
+# packages/fan-control/fan_control/panel_state.py
 @dataclass(frozen=True)
 class FanMeter:
     index: int
