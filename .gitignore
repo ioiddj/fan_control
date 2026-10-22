@@ -10,6 +10,9 @@ build/
 .fossil-ignore
 # A crash dump from a Nuitka build: large, and about a build that failed.
 nuitka-crash-report.xml
+# Per-session logs from the thermal guard: they grow without bound and
+# record the absolute host path of the machine that produced them.
+guard_*.log
 
 # Project-tracking tool state: append-only JSONL event logs. Generated
 # data rather than source, unbounded growth, and each record embeds the

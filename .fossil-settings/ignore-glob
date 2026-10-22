@@ -20,3 +20,4 @@ nuitka-crash-report.xml
 *.pem
 data/collect-logs/*
 packages/*/data/*
+guard_*.log
