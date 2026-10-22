@@ -1,0 +1,10 @@
+{
+  "active": false,
+  "tier": "light",
+  "interval_s": 3.0,
+  "tick": 40,
+  "run_id": "20260930T085843Z",
+  "started_utc": "2026-09-30T08:58:43.082423+00:00",
+  "message": "complete: 40 ticks",
+  "n_sources": 28
+}

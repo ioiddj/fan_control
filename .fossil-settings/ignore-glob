@@ -18,6 +18,5 @@ nuitka-crash-report.xml
 *.enc
 *.key
 *.pem
-data/*
-*/data/*
-*/*/data/*
+data/collect-logs/*
+packages/*/data/*

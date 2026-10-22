@@ -1,0 +1,316 @@
+{
+  "schema_version": 1,
+  "run_id": "20260930T085643Z",
+  "started_utc": "2026-09-30T08:56:43.071431+00:00",
+  "label": "sci_demo",
+  "interval_s": 3.0,
+  "duration_s": 120.0,
+  "audio_seconds": 0.5,
+  "retain_frames_days": 7,
+  "vcs": "unknown",
+  "commit": "unknown",
+  "machine": "Alienware m15 R2",
+  "kernel": "7.0.0-34-generic",
+  "python": "3.12.3",
+  "consent": {
+    "tier": "light",
+    "permission_flag": true,
+    "consent_env_present": true
+  },
+  "dataset_disclaimer": "Single machine, single bearing. Not a population result. Acoustic features only; no PCM retained. No network transmission.",
+  "tier": "light",
+  "n_sources": 28,
+  "sources": [
+    {
+      "name": "pkg_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp1_input",
+      "doc": "CPU package"
+    },
+    {
+      "name": "core2_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp2_input",
+      "doc": "CPU core 1"
+    },
+    {
+      "name": "core3_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp3_input",
+      "doc": "CPU core 2"
+    },
+    {
+      "name": "core4_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp4_input",
+      "doc": "CPU core 3"
+    },
+    {
+      "name": "core5_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp5_input",
+      "doc": "CPU core 4"
+    },
+    {
+      "name": "core6_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp6_input",
+      "doc": "CPU core 5"
+    },
+    {
+      "name": "core7_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp7_input",
+      "doc": "CPU core 6"
+    },
+    {
+      "name": "core8_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp8_input",
+      "doc": "CPU core 7"
+    },
+    {
+      "name": "core9_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.2,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon5/temp9_input",
+      "doc": "CPU core 8"
+    },
+    {
+      "name": "sm_cpu_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.5,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/temp1_input",
+      "doc": "dell_smm CPU"
+    },
+    {
+      "name": "sm_gpu_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.5,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/temp2_input",
+      "doc": "dell_smm GPU"
+    },
+    {
+      "name": "sm_sodimm_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 0.5,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/temp3_input",
+      "doc": "dell_smm SODIMM"
+    },
+    {
+      "name": "rpm1",
+      "kind": "speed",
+      "unit": "rpm",
+      "hz": 1.0,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/fan1_input",
+      "doc": "fan1 tachometer (KNOWN UNRELIABLE)"
+    },
+    {
+      "name": "pwm1",
+      "kind": "duty",
+      "unit": "0-255",
+      "hz": 0.1,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/pwm1",
+      "doc": "fan1 pwm duty"
+    },
+    {
+      "name": "lvl1",
+      "kind": "level",
+      "unit": "0-2",
+      "hz": 0.1,
+      "derived": false,
+      "path": "/sys/class/thermal/cooling_device23/cur_state",
+      "doc": "EC cooling level (SHARED, see ISS-010)"
+    },
+    {
+      "name": "rpm3",
+      "kind": "speed",
+      "unit": "rpm",
+      "hz": 1.0,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/fan3_input",
+      "doc": "fan3 tachometer (KNOWN UNRELIABLE)"
+    },
+    {
+      "name": "pwm3",
+      "kind": "duty",
+      "unit": "0-255",
+      "hz": 0.1,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon3/pwm3",
+      "doc": "fan3 pwm duty"
+    },
+    {
+      "name": "lvl3",
+      "kind": "level",
+      "unit": "0-2",
+      "hz": 0.1,
+      "derived": false,
+      "path": "/sys/class/thermal/cooling_device24/cur_state",
+      "doc": "EC cooling level (SHARED, see ISS-010)"
+    },
+    {
+      "name": "nvme_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 1.0,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon1/temp1_input",
+      "doc": "NVMe composite"
+    },
+    {
+      "name": "throttle_pkg",
+      "kind": "counter",
+      "unit": "events",
+      "hz": 0.1,
+      "derived": false,
+      "path": "/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count",
+      "doc": "monotonic package throttle events"
+    },
+    {
+      "name": "rpm_fault",
+      "kind": "presence",
+      "unit": "bool",
+      "hz": 0.1,
+      "derived": true,
+      "path": null,
+      "doc": "1 if a fan reading exceeded the fan's own declared max (known sensor fault; flagged, never corrected)"
+    },
+    {
+      "name": "load1",
+      "kind": "load",
+      "unit": "1min",
+      "hz": 0.2,
+      "derived": false,
+      "path": null,
+      "doc": "os.getloadavg"
+    },
+    {
+      "name": "rms",
+      "kind": "acoustic",
+      "unit": "unitless",
+      "hz": 0.5,
+      "derived": false,
+      "path": null,
+      "doc": "broadband RMS over 0.5 s @16kHz"
+    },
+    {
+      "name": "crest",
+      "kind": "acoustic",
+      "unit": "unitless",
+      "hz": 0.5,
+      "derived": false,
+      "path": null,
+      "doc": "peak/rms; high values indicate transients"
+    },
+    {
+      "name": "b1_2k",
+      "kind": "acoustic",
+      "unit": "unitless",
+      "hz": 0.5,
+      "derived": false,
+      "path": null,
+      "doc": "1-2 kHz band power"
+    },
+    {
+      "name": "b2_4k",
+      "kind": "acoustic",
+      "unit": "unitless",
+      "hz": 0.5,
+      "derived": false,
+      "path": null,
+      "doc": "2-4 kHz band power"
+    },
+    {
+      "name": "spec_flat",
+      "kind": "ratio",
+      "unit": "0-1",
+      "hz": 0.5,
+      "derived": false,
+      "path": null,
+      "doc": "spectral flatness proxy"
+    },
+    {
+      "name": "wifi_c",
+      "kind": "temperature",
+      "unit": "degC",
+      "hz": 1.0,
+      "derived": false,
+      "path": "/sys/class/hwmon/hwmon6/temp1_input",
+      "doc": "wifi radio die temp (may be absent)"
+    }
+  ],
+  "columns": [
+    "ts_utc",
+    "tier",
+    "run_id",
+    "tick",
+    "elapsed_s",
+    "pkg_c",
+    "core2_c",
+    "core3_c",
+    "core4_c",
+    "core5_c",
+    "core6_c",
+    "core7_c",
+    "core8_c",
+    "core9_c",
+    "sm_cpu_c",
+    "sm_gpu_c",
+    "sm_sodimm_c",
+    "rpm1",
+    "pwm1",
+    "lvl1",
+    "rpm3",
+    "pwm3",
+    "lvl3",
+    "nvme_c",
+    "throttle_pkg",
+    "rpm_fault",
+    "load1",
+    "rms",
+    "crest",
+    "b1_2k",
+    "b2_4k",
+    "spec_flat",
+    "wifi_c"
+  ],
+  "absent_paths": [],
+  "absent_tools": [],
+  "shared_ec_level": true,
+  "tachometer_caveat": "fan1/fan3 have reported above-declared-max values; flagged, not cleaned"
+}
