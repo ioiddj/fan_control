@@ -83,6 +83,11 @@ def find_hwmon() -> Path | None:
     return None
 
 
+def discover_fans(hwmon: Path) -> list[int]:
+    """The fan indices this hwmon exposes."""
+    return [i for i in range(1, 9) if (hwmon / f"fan{i}_input").exists()]
+
+
 def _ec():
     """The package's EC write path — the one implementation of it.
 
@@ -537,6 +542,64 @@ def run_controller(fan_index: int, target_pwm: int, max_temp: float,
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
+def run_watchdog(targets: dict[int, int | None], interval: float = 1.5) -> None:
+    """Watchdog loop: enforce fixed fan targets against EC override.
+
+    Subsumes the old standalone ``fan_daemon.py``. Every ``interval`` seconds
+    the targets are re-applied through :func:`fan_control.ec.apply_plan` — the
+    single implementation of the EC write path — so off stays off (per-fan PWM
+    0 with manual enable) and on-fans keep their duty via the shared level.
+    """
+    import sys
+    from pathlib import Path
+
+    member = Path(__file__).resolve().parent.parent / "packages" / "fan-control"
+    if member.is_dir() and str(member) not in sys.path:
+        sys.path.insert(0, str(member))
+    try:
+        from fan_control import ec
+    except ImportError as exc:  # pragma: no cover - environment error
+        raise SystemExit(
+            f"cannot import fan_control.ec ({exc}); run from the repository "
+            f"so the package is importable"
+        )
+
+    hwmon = find_hwmon()
+    if hwmon is None:
+        print("fan_adaptive watchdog: dell_smm_hwmon not loaded", file=sys.stderr)
+        sys.exit(1)
+
+    fans = discover_fans(hwmon)
+    if not fans:
+        print("fan_adaptive watchdog: no fans found", file=sys.stderr)
+        sys.exit(1)
+
+    scoped = {i: v for i, v in targets.items() if i in fans}
+    if not scoped:
+        print("fan_adaptive watchdog: no targets for discovered fans", file=sys.stderr)
+        sys.exit(1)
+
+    print(
+        f"fan_adaptive watchdog: hwmon={hwmon} fans={fans} targets={scoped} "
+        f"interval={interval}s",
+        flush=True,
+    )
+
+    def handle_signal(signum, frame):
+        sig_name = signal.Signals(signum).name
+        print(f"\nReceived {sig_name}, restoring fans to AUTO...", flush=True)
+        for i in fans:
+            write_auto(hwmon, i)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    while True:
+        ec.apply_plan(str(hwmon), ec.plan(scoped))
+        time.sleep(interval)
+
+
 def show_status():
     if not STATE_FILE.exists():
         print("fan_adaptive: not running")
@@ -590,6 +653,17 @@ def main():
                         help="Seconds to wait for bearing settle (default: 3.0)")
     parser.add_argument("--rpm-window", type=int, default=20,
                         help="RPM history window size (default: 20)")
+    # ── watchdog mode (fixed targets, subsumes the old fan_daemon) ──
+    parser.add_argument("--watchdog", action="store_true",
+                        help="watchdog mode: enforce fixed fan targets instead of adaptive grind detection")
+    parser.add_argument("--cpu-max", action="store_true",
+                        help="CPU/processor fan at maximum (watchdog mode)")
+    parser.add_argument("--cpu-off", action="store_true",
+                        help="CPU/processor fan off (watchdog mode)")
+    parser.add_argument("--gpu-max", action="store_true",
+                        help="GPU/video fan at maximum (watchdog mode)")
+    parser.add_argument("--gpu-off", action="store_true",
+                        help="GPU/video fan off (watchdog mode)")
     parser.add_argument("--status", action="store_true",
                         help="Show controller status")
     parser.add_argument("--stop", action="store_true",
@@ -611,6 +685,25 @@ def main():
             subprocess.run(["tail", "-f", str(LOG_FILE)])
         except KeyboardInterrupt:
             pass
+        return
+
+    # ── watchdog mode (fixed targets, subsumes fan_daemon) ──
+    if args.watchdog:
+        targets: dict[int, int | None] = {}
+        if args.cpu_max:
+            targets[1] = 255
+        elif args.cpu_off:
+            targets[1] = 0
+        if args.gpu_max:
+            targets[3] = 255
+        elif args.gpu_off:
+            targets[3] = 0
+        if not targets:
+            parser.error(
+                "watchdog mode requires at least one of "
+                "--cpu-max/--cpu-off/--gpu-max/--gpu-off"
+            )
+        run_watchdog(targets, interval=args.sample_interval)
         return
 
     # Check if already running

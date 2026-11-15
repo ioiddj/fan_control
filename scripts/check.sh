@@ -108,11 +108,13 @@ fi
 # ── lint, whole workspace ────────────────────────────────────────────────────
 # A venv may carry flake8 as an importable module without a console script,
 # so fall back to `python -m flake8` rather than skipping the gate.
-FLAKE8=""
+FLAKE8=()
 if [ -x "$TOOLS/bin/flake8" ]; then
   FLAKE8=("$TOOLS/bin/flake8")
 elif [ -x "$TOOLS/bin/python" ] && "$TOOLS/bin/python" -c "import flake8" 2>/dev/null; then
   FLAKE8=("$TOOLS/bin/python" -m flake8)
+elif command -v flake8 >/dev/null 2>&1; then
+  FLAKE8=(flake8)
 fi
 step "flake8 (whole workspace + tests)"
 if [ ${#FLAKE8[@]} -gt 0 ]; then

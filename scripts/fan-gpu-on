@@ -1,40 +1,29 @@
 #!/usr/bin/env bash
-# Release GPU-off hold: both fans max (or hand back desired with GPU on).
+# Release GPU-off hold: both fans max (emergency cooling).
+# Writes intent via fanctl so the enforcer holds both fans at max.
 set -Eeuo pipefail
 
-REPO="${FAN_CONTROL_REPO:-$HOME/fan_control}"
-USER_DESIRED="$HOME/.config/fan_control/desired.json"
-SYS_DESIRED="/etc/fan-control/desired.json"
 ENFORCER_UNIT="fan-enforcer.service"
 
 log() { printf '%s %s\n' "$(date -Is)" "$*"; }
 
-mkdir -p "$(dirname "$USER_DESIRED")"
-cat > "$USER_DESIRED" <<'JSON'
-{
-  "fans": {
-    "1": {"pwm": 255, "off": false, "auto": false},
-    "3": {"pwm": 255, "off": false, "auto": false}
-  }
-}
-JSON
-chmod 644 "$USER_DESIRED"
-log "wrote $USER_DESIRED (both max)"
-
-if [[ -w "$SYS_DESIRED" ]] || sudo -n true 2>/dev/null; then
-  sudo -n cp "$USER_DESIRED" "$SYS_DESIRED" 2>/dev/null || true
-fi
-
-if [[ -f "$REPO/scripts/fan_enforcer.py" ]]; then
-  timeout 8 sudo -n env FAN_DESIRED_STATE="$USER_DESIRED" FAN_USER_DESIRED="$USER_DESIRED" \
-    python3 "$REPO/scripts/fan_enforcer.py" --once \
-    || log "enforcer --once failed"
-fi
-
-if systemctl is-active --quiet "$ENFORCER_UNIT" 2>/dev/null; then
-  timeout 8 sudo -n systemctl try-restart "$ENFORCER_UNIT" 2>/dev/null || true
+if command -v fanctl >/dev/null 2>&1; then
+  sudo -n fanctl apply --fans '{"1":255,"3":255}' --execute \
+    || sudo fanctl apply --fans '{"1":255,"3":255}' --execute
 else
-  timeout 10 sudo -n systemctl start "$ENFORCER_UNIT" 2>/dev/null || true
+  log "fanctl not on PATH; install fan-control to use this script"
+  exit 1
+fi
+log "intent recorded: fan1=max fan3=max (both fans on)"
+
+if ! systemctl is-active --quiet "$ENFORCER_UNIT" 2>/dev/null; then
+  sudo -n systemctl start "$ENFORCER_UNIT" 2>/dev/null \
+    || sudo systemctl start "$ENFORCER_UNIT" 2>/dev/null \
+    || log "could not start $ENFORCER_UNIT (need passwordless sudo)"
+else
+  sudo -n systemctl try-restart "$ENFORCER_UNIT" 2>/dev/null \
+    || sudo systemctl try-restart "$ENFORCER_UNIT" 2>/dev/null || true
 fi
 
 log "GPU fan ON (both max)"
+systemctl is-active "$ENFORCER_UNIT" 2>/dev/null || true
