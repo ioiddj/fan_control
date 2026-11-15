@@ -206,17 +206,19 @@ def test_apply_fans_coerces_cpu_off_when_another_fan_stays_on(ec_bus):
 
 
 def test_set_fan_off_refuses_when_other_fan_running(tmp_path):
-    """Shared PWM: refuse fan3-off while fan1 is still spinning."""
+    """Off is now a manual override held by per-fan PWM: it is always applied
+    for the named fan regardless of what the other fan is doing, and never
+    touches the shared cooling-level register, so it cannot stop fan1."""
     (tmp_path / "fan1_input").write_text("7400")
     (tmp_path / "fan3_input").write_text("600")
     (tmp_path / "pwm1").write_text("255")
     (tmp_path / "pwm3").write_text("255")
     (tmp_path / "pwm1_enable").write_text("1")
     (tmp_path / "pwm3_enable").write_text("1")
-    assert hardware.set_fan_off(str(tmp_path), 3) is False
-    # bus unchanged
+    assert hardware.set_fan_off(str(tmp_path), 3) is True
+    # fan3 is held off by its own PWM; fan1 is untouched and keeps spinning
+    assert (tmp_path / "pwm3").read_text() == "0"
     assert (tmp_path / "pwm1").read_text() == "255"
-    assert (tmp_path / "pwm3").read_text() == "255"
 
 
 def test_set_fan_off_allowed_when_other_fans_dead(tmp_path):

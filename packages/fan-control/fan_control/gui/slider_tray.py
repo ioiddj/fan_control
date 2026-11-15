@@ -126,16 +126,11 @@ def save_desired(state: dict[int, dict]) -> None:
 def apply_fan(idx: int, pwm: int, auto: bool = False) -> None:
     """Apply one fan's duty through the package's single EC write path.
 
-    **Changed 2026-10-22 (ISS-010, ISS-011).** This used to write the
-    cooling register itself: dragging the GPU slider to 0 wrote
-    ``cur_state=0``, and because that register is *shared* it stopped the CPU
-    fan too. The request now goes through :mod:`fan_control.ec`, which knows
-    the register is shared and degrades a mixed "one fan off, another on"
-    request instead of honouring it.
-
-    The consequence is honest rather than convenient: the GPU slider at 0 no
-    longer stops the GPU fan, because the hardware cannot express that while
-    the CPU fan runs (ISS-009). It reports the dropped request instead.
+    Off is now a real manual override: :func:`fan_control.ec.apply_plan`
+    holds the off fan at per-fan PWM 0 with manual enable while on-fans keep
+    their duty via the shared bus level. So dragging the GPU slider to 0
+    stops the GPU fan while the CPU fan keeps running — no shared-register
+    write can zero the CPU fan anymore (ISS-010 fixed at the plan layer).
     """
     from fan_control import ec
 

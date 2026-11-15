@@ -7,19 +7,18 @@ register*. Verified by hand on 2026-09-30 with the daemon stopped:
     write cooling_device23 (fan1) cur_state=2  ->  cd23=2 cd24=2
     write cooling_device24 (fan3) cur_state=0  ->  cd23=0 cd24=0   # fan1 zeroed
 
-So the intended posture "CPU max + GPU off" is not expressible: commanding the
-GPU fan off necessarily commands the CPU fan off. Any writer that treats the
-levels as independent will silently stop CPU cooling.
+So the intended posture "CPU max + GPU off" is not expressible through the
+shared *level* register alone: writing level 0 for the GPU fan zeroes the CPU
+fan too. The correct behaviour is to honour the GPU off request per-fan (PWM 0
+with manual enable) while keeping the CPU fan on the shared bus level, and to
+flag the posture as conflicted so the operator knows the bus cannot hold one
+fan still while another turns.
 
-The correct behaviour is to refuse the impossible combination and degrade to
-the nearest achievable shared level, loudly, rather than zero the CPU fan.
-
-The write path used to exist twice — ``fan_control.hardware.apply_fans`` and
-the vendored ``scripts/fan_enforcer.py`` — and the two disagreed: the control
-surface wrote the off-fan's level 0 *after* the on-fan's duty, so ``fanctl
-apply`` with the GPU-off profile stopped the CPU fan, while the daemon did
-not. These tests therefore assert the property on **both** entry points, and
-that they agree.
+The CPU fan itself must never be zeroed while another fan needs cooling; an
+off request for fan1 while another fan runs is coerced to max duty (safety
+backstop). These tests assert the property on both entry points (the control
+surface via ``fan_control.hardware.apply_fans`` and the daemon via
+``fan_control.enforce``), and that they agree.
 """
 from __future__ import annotations
 
@@ -51,12 +50,22 @@ def test_no_posture_zeroes_the_bus_while_a_fan_wants_duty(
     )
 
 
-def test_mixed_on_off_degrades_to_a_cooling_level(ec_bus) -> None:
+def test_mixed_on_off_honours_the_off_override(ec_bus) -> None:
+    """Off is a manual override: the GPU fan stays off via per-fan PWM 0 while
+    the CPU fan keeps its duty on the shared bus level. The posture is
+    flagged conflicted because the bus cannot hold one fan still while another
+    turns.
+    """
     p = ec.plan({1: 255, 3: 0})
-    assert p.dropped == [3], "the GPU off request must be reported as dropped"
-    assert p.off == [], "an off request must not survive a mixed plan"
-    assert 1 in p.on, "the CPU fan must keep its duty"
-    assert p.notes, "a degraded request must be explained"
+    assert p.conflicted, "a mixed on/off posture is conflicted"
+    assert p.off == [3], "the GPU off request is honoured, not dropped"
+    assert 1 in p.on and p.on[1] == 255, "the CPU fan keeps its duty"
+    assert p.dropped == [], "nothing is dropped: off is held by per-fan PWM"
+    ec.apply_plan(str(ec_bus.hwmon), p)
+    # the shared level stays non-zero so the CPU fan keeps cooling
+    assert ec_bus.level_writes[-1] != 0, (
+        "the final level write must not be 0 (that would stop the CPU fan)"
+    )
 
 
 def test_all_off_is_still_honoured(ec_bus) -> None:
@@ -65,6 +74,17 @@ def test_all_off_is_still_honoured(ec_bus) -> None:
     assert p.dropped == []
     ec.apply_plan(str(ec_bus.hwmon), p)
     assert ec_bus.level == 0
+
+
+def test_cpu_off_is_coerced_to_max_when_another_fan_runs(ec_bus) -> None:
+    """Safety backstop: zeroing the CPU fan while another fan needs cooling
+    would overheat the CPU, so fan1's off is coerced to max instead."""
+    p = ec.plan({1: 0, 3: 255})
+    assert p.conflicted
+    assert p.dropped == [1], "the CPU off is dropped (coerced to max)"
+    assert 1 in p.on and p.on[1] == 255, "the CPU fan is coerced to max"
+    assert 3 in p.on and p.on[3] == 255, "the GPU fan keeps its duty"
+    assert not p.off, "no off remains after coercion"
 
 
 def test_duty_255_drives_the_full_level(ec_bus) -> None:
@@ -129,9 +149,12 @@ def test_daemon_and_control_surface_agree_on_all_off(ec_bus) -> None:
 def test_resolve_reports_the_conflict(capsys: pytest.CaptureFixture[str]) -> None:
     enforce.reset_warning_state()
     on, off, autos = enforce.resolve_intents({1: 255, 3: 0}, fans=[1, 3])
-    assert 3 not in off, "the GPU 'off' cannot be honoured without killing CPU cooling"
-    assert 1 in on
-    assert "shared EC cooling level" in capsys.readouterr().err
+    assert 3 in off, "the GPU off request is honoured as an off override"
+    assert on == {1: 255}, "the CPU fan keeps its duty"
+    assert autos == []
+    err = capsys.readouterr().err
+    assert "honoured off override" in err, err
+    assert "see ISS-010" in err
 
 
 def test_resolve_keeps_an_explicit_all_off() -> None:
@@ -156,6 +179,9 @@ def test_resolve_keeps_pure_duties() -> None:
 # The rule: say it when the condition *changes*, then re-state it rarely so a
 # condition that persists is still visible to someone reading the journal later.
 
+_HONOURED = "honoured off override"
+
+
 def test_warning_emitted_once_per_condition_not_every_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -163,7 +189,7 @@ def test_warning_emitted_once_per_condition_not_every_pass(
     enforce.reset_warning_state()
     for _ in range(20):
         enforce.resolve_intents({1: 255, 3: 0}, fans=[1, 3])
-    assert capsys.readouterr().err.count("shared EC cooling level") == 1
+    assert capsys.readouterr().err.count(_HONOURED) == 1
 
 
 def test_warning_repeats_after_the_repeat_interval(
@@ -177,7 +203,7 @@ def test_warning_repeats_after_the_repeat_interval(
     for step in range(1, 41):
         clock["t"] = 1000.0 + step * enforce.WARNING_REPEAT_SECONDS
         enforce.resolve_intents({1: 255, 3: 0}, fans=[1, 3])
-    assert capsys.readouterr().err.count("shared EC cooling level") >= 2
+    assert capsys.readouterr().err.count(_HONOURED) >= 2
 
 
 def test_warning_returns_when_the_condition_changes(
@@ -187,10 +213,10 @@ def test_warning_returns_when_the_condition_changes(
     enforce.reset_warning_state()
     for _ in range(5):
         enforce.resolve_intents({1: 255, 3: 0}, fans=[1, 3])
-    assert capsys.readouterr().err.count("shared EC cooling level") == 1
+    assert capsys.readouterr().err.count(_HONOURED) == 1
     for _ in range(5):
         enforce.resolve_intents({1: 128, 3: -1}, fans=[1, 3])
-    assert capsys.readouterr().err.count("shared EC cooling level") == 0
+    assert capsys.readouterr().err.count(_HONOURED) == 0
     for _ in range(5):
         enforce.resolve_intents({1: 255, 3: 0}, fans=[1, 3])
-    assert capsys.readouterr().err.count("shared EC cooling level") == 1
+    assert capsys.readouterr().err.count(_HONOURED) == 1
