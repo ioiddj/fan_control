@@ -178,9 +178,10 @@ def take_sample(hwmon: Path | None, label: str, *, audio_seconds: float = 0.0) -
     util, power = _nvidia()
     row["gpu_util_pct"] = "" if util is None else str(util)
     row["gpu_power_w"] = "" if power is None else str(power)
-    row["guard_level"] = "" if _guard_level() is None else str(_guard_level())
-    _pkg_cnt, _core_cnt = _throttle_counters()
-    row["throttle_pkg_delta"] = "" if _pkg_cnt is None else "0"
+    guard = _guard_level()
+    row["guard_level"] = "" if guard is None else str(guard)
+    # throttle_pkg_delta is filled by Collector.tick() from the delta between
+    # successive samples (or left blank when the counter is unavailable).
 
     if audio_seconds > 0:
         pcm = capture_pcm(audio_seconds)

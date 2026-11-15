@@ -652,13 +652,6 @@ class SurfaceApp:
             f"CPU max_perf {actions.get('max_perf')}%   turbo off: "
             f"{bool(actions.get('no_turbo'))}   applied ok: {data.get('apply_ok')}"
         )
-        level = data.get("level", "?")
-        actions = data.get("actions") or {}
-        return (
-            f"Level {level}   package {data.get('pkg_c')}°C   gpu {data.get('gpu_c')}°C\n"
-            f"CPU max_perf {actions.get('max_perf')}%   turbo off: "
-            f"{bool(actions.get('no_turbo'))}   applied ok: {data.get('apply_ok')}"
-        )
 
     # ── sensors ─────────────────────────────────────────────────────────────
 

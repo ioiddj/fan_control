@@ -227,6 +227,7 @@ class ThermalGuard:
     cool_since: float | None = None
     applied: dict | None = None
     sample_interval: float = 2.0
+    _gpu_clocks_reset: bool = False
 
     def sample_temps(self) -> tuple[float, float | None]:
         pkg = read_package_c()
@@ -287,10 +288,13 @@ class ThermalGuard:
         pct = action["gpu_clock_pct"]
         frac = action["gpu_power_frac"]
         if pct is None and frac is None:
-            # Only reset clocks when returning to level 0/1 without explicit cap
-            if self.level <= 1:
+            # Reset clocks once when returning to an unconstrained level; avoid
+            # spawning nvidia-smi every tick while already in normal state.
+            if self.level <= 1 and getattr(self, "_gpu_clocks_reset", False) is False:
                 self._nvidia(["-rgc"])
+                self._gpu_clocks_reset = True
             return True
+        self._gpu_clocks_reset = False
         if frac is not None:
             self._nvidia_power_frac(frac)
         if pct is not None:
@@ -362,6 +366,7 @@ class ThermalGuard:
         _write_int(INTEL_PSTATE / "max_perf_pct", 100)
         _write_int(INTEL_PSTATE / "no_turbo", 0)
         self._nvidia(["-rgc"])
+        self._gpu_clocks_reset = True
 
 
 def log(msg: str) -> None:
