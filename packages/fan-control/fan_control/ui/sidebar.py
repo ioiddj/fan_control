@@ -28,7 +28,7 @@ from .theme import (
 def _build_logo(*, compact: bool = False) -> str:
     if compact:
         return gradient_text("FAN CTRL")
-    raw = pyfiglet.figlet_format("FAN CTRL", font="cybermedium").rstrip("\n")
+    raw = pyfiglet.figlet_format("FAN CTRL", font="bubble").rstrip("\n")
     lines = raw.split("\n")
     painted = [gradient_text(line) for line in lines]
     # Frame with brand hatch (not cyan/magenta blocks)
