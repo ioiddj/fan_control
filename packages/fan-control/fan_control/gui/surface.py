@@ -81,6 +81,7 @@ class SurfaceApp:
         self._profile_box: Any = None
         self._profile_grid: Any = None
         self._profile_rows: dict[str, Any] = {}
+        self._sensor_rows: dict[str, tuple[Any, Any]] = {}
         self._fan_sliders: dict[int, tuple[Any, Any, tuple[FanState, ...]]] = {}
         self._sliders_updating: bool = False
         self._thermal_cache = ""
@@ -398,6 +399,10 @@ class SurfaceApp:
         stopped fans.
         """
         self._window = None
+        # Widgets are destroyed with the window; drop stale references so a
+        # reopened window rebuilds its sensor rows cleanly.
+        self._sensors_list = None
+        self._sensor_rows.clear()
 
     def _fans_page(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -658,6 +663,7 @@ class SurfaceApp:
     def _sensors_page(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_border_width(12)
+        self._sensor_rows.clear()
         self._sensors_view = Gtk.ScrolledWindow()
         self._sensors_view.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self._sensors_list = Gtk.ListBox()
@@ -747,15 +753,30 @@ class SurfaceApp:
                 ctx.remove_class("suggested-action")
 
     def _fill_sensors(self, snap: surface.Snapshot) -> None:
-        if not hasattr(self, "_sensors_list"):
+        sensors_list = getattr(self, "_sensors_list", None)
+        if sensors_list is None:
             return
-        for child in self._sensors_list.get_children():
-            self._sensors_list.remove(child)
-        for name, value in sorted(snap.temperatures.items()):
+        temps = snap.temperatures
+        seen = set()
+        for name, value in sorted(temps.items()):
+            seen.add(name)
+            text = f"{name:<28} {value:.1f} °C"
+            existing = self._sensor_rows.get(name)
+            if existing is not None:
+                _row, label = existing
+                label.set_text(text)
+                continue
             row = Gtk.ListBoxRow()
-            row.add(Gtk.Label(label=f"{name:<28} {value:.1f} °C"))
-            self._sensors_list.add(row)
-        self._sensors_list.show_all()
+            label = Gtk.Label(label=text)
+            row.add(label)
+            sensors_list.add(row)
+            self._sensor_rows[name] = (row, label)
+        for name in list(self._sensor_rows):
+            if name in seen:
+                continue
+            row, _label = self._sensor_rows.pop(name)
+            sensors_list.remove(row)
+        sensors_list.show_all()
 
     # ── lifecycle ───────────────────────────────────────────────────────────
 

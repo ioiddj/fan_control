@@ -103,8 +103,16 @@ def _guard_level() -> int | None:
         return None
 
 
+_NVIDIA_CACHE: tuple[float, tuple[float | None, float | None]] | None = None
+_NVIDIA_TTL = 2.0
+
+
 def _nvidia() -> tuple[float | None, float | None]:
     """(utilisation %, power draw W). Absent on non-NVIDIA hosts -> (None, None)."""
+    global _NVIDIA_CACHE
+    now = time.monotonic()
+    if _NVIDIA_CACHE is not None and (now - _NVIDIA_CACHE[0]) < _NVIDIA_TTL:
+        return _NVIDIA_CACHE[1]
     try:
         out = subprocess.run(
             [
@@ -118,16 +126,24 @@ def _nvidia() -> tuple[float | None, float | None]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None, None
+        result = (None, None)
+        _NVIDIA_CACHE = (now, result)
+        return result
     if out.returncode != 0 or not out.stdout.strip():
-        return None, None
+        result = (None, None)
+        _NVIDIA_CACHE = (now, result)
+        return result
     parts = [p.strip() for p in out.stdout.strip().splitlines()[0].split(",")]
     if len(parts) != 2:
-        return None, None
+        result = (None, None)
+        _NVIDIA_CACHE = (now, result)
+        return result
     try:
-        return float(parts[0]), float(parts[1])
+        result = (float(parts[0]), float(parts[1]))
     except ValueError:
-        return None, None
+        result = (None, None)
+    _NVIDIA_CACHE = (now, result)
+    return result
 
 
 @dataclass
