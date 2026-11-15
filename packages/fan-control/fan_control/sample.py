@@ -35,6 +35,9 @@ FIELDS = [
     "load1",
 ]
 
+_COOLING_CACHE: dict[int, Path | None] = {}
+_PKG_TEMP_PATH: Path | None | bool = False
+
 
 def _read_int(p: Path) -> int | None:
     try:
@@ -58,17 +61,53 @@ def find_hwmon() -> Path | None:
 
 def cooling_level(fan_index: int) -> int | None:
     import glob
+    cached = _COOLING_CACHE.get(fan_index)
+    if cached is not None:
+        if cached.exists():
+            return _read_int(cached / "cur_state")
+        _COOLING_CACHE.pop(fan_index, None)
     for d in sorted(glob.glob(COOLING_GLOB)):
-        t = Path(d) / "type"
+        p = Path(d)
+        t = p / "type"
         try:
             if t.read_text().strip() == f"dell-smm-fan{fan_index}":
-                return _read_int(Path(d) / "cur_state")
+                _COOLING_CACHE[fan_index] = p
+                return _read_int(p / "cur_state")
         except OSError:
             continue
     return None
 
 
+def _find_package_temp_path() -> Path | None:
+    global _PKG_TEMP_PATH
+    if _PKG_TEMP_PATH is not False:
+        return _PKG_TEMP_PATH  # type: ignore[return-value]
+    import glob
+    for d in sorted(glob.glob(HWMON_GLOB)):
+        base = Path(d)
+        try:
+            if (base / "name").read_text().strip() != "coretemp":
+                continue
+        except OSError:
+            continue
+        for label in base.glob("temp*_label"):
+            try:
+                if label.read_text().strip() == "Package id 0":
+                    _PKG_TEMP_PATH = label.with_name(label.name.replace("_label", "_input"))
+                    return _PKG_TEMP_PATH  # type: ignore[return-value]
+            except OSError:
+                continue
+    _PKG_TEMP_PATH = None
+    return None
+
+
 def package_c() -> float | None:
+    path = _find_package_temp_path()
+    if path is not None:
+        val = _read_int(path)
+        if val is not None:
+            return val / 1000.0
+    # fallback for unusual systems
     try:
         out = subprocess.check_output(
             ["sensors", "-A", "coretemp-isa-0000"],
@@ -89,17 +128,20 @@ def load1() -> float | None:
 
 def sample(label: str = "") -> dict:
     hw = find_hwmon()
+    lvl1 = cooling_level(1)
+    lvl3 = cooling_level(3)
+    pkg = package_c()
     row = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         "label": label,
-        "pkg_c": package_c(),
+        "pkg_c": pkg,
         "cpu_c": None,
         "gpu_c": None,
         "rpm1": None, "rpm3": None,
         "pwm1": None, "pwm3": None,
         "en1": None, "en3": None,
-        "lvl1": cooling_level(1),
-        "lvl3": cooling_level(3),
+        "lvl1": lvl1,
+        "lvl3": lvl3,
         "load1": load1(),
     }
     if hw:
@@ -113,22 +155,20 @@ def sample(label: str = "") -> dict:
         for i in (1, 2, 3, 6):
             lab = hw / f"temp{i}_label"
             val = hw / f"temp{i}_input"
-            if lab.exists() and val.exists():
-                try:
-                    name = lab.read_text().strip().lower()
-                    t = _read_int(val)
-                    if t is None:
-                        continue
-                    c = t / 1000.0
-                    if name == "cpu":
-                        row["cpu_c"] = c
-                    elif name == "gpu":
-                        row["gpu_c"] = c
-                except OSError:
-                    pass
-    if row["pkg_c"] is None and hw:
-        # fallback: any coretemp via sensors already failed; leave None
-        pass
+            if not lab.exists() or not val.exists():
+                continue
+            try:
+                name = lab.read_text().strip().lower()
+                t = _read_int(val)
+                if t is None:
+                    continue
+                c = t / 1000.0
+                if name == "cpu":
+                    row["cpu_c"] = c
+                elif name == "gpu":
+                    row["gpu_c"] = c
+            except OSError:
+                pass
     return row
 
 

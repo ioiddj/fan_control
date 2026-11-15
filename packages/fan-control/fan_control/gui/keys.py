@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 # ── shortcut registry ────────────────────────────────────────────────────
 
@@ -30,13 +31,9 @@ def bind_accelerators(
     gi: Any,
     Gtk: Any,
 ) -> None:
-    """Register all keyboard shortcuts on a window via Gtk.AccelGroup.
-
-    ``callbacks`` maps action names (e.g. "fan1_off", "quit") to callables.
-    """
+    """Register all keyboard shortcuts on a window via Gtk.AccelGroup."""
     accel = Gtk.AccelGroup()
     window.add_accel_group(accel)
-    gi.require_version("Gdk", "3.0")
 
     def _bind(key_name: str, mod: int, action_name: str) -> None:
         cb = callbacks.get(action_name)
@@ -58,109 +55,80 @@ def bind_accelerators(
     _bind("F1", 0, "select_fan_1")
     _bind("F2", 0, "select_fan_2")
     _bind("F5", 0, "refresh")
-    _bind("F12", 0, "toggle_help")
+    _bind("Escape", 0, "dismiss")
+    _bind("F12", 0, "help")
     _bind("Escape", 0, "dismiss_help")
+    _bind("F12", 0, "toggle_help")
 
-
-# ── help overlay ─────────────────────────────────────────────────────────
 
 class HelpOverlay:
-    """Semi-transparent full-window overlay showing keyboard shortcuts."""
+    """Overlay widget showing keyboard shortcuts (GTK3)."""
 
     def __init__(self) -> None:
-        self._visible = False
-        self._overlay: Any = None
+        self._widget: Any = None
         self._window: Any = None
-
-    def create(self, window: Any) -> Any:
-        """Build the overlay widget (hidden by default)."""
-        self._window = window
-
-        gi, Gtk = _require_gtk()
-        gi.require_version("Gdk", "3.0")
-
-        overlay = Gtk.EventBox()
-        overlay.get_style_context().add_class("help-overlay")
-        overlay.connect("key-press-event", self._on_key)
-        overlay.set_can_focus(True)
-
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        vbox.set_halign(Gtk.Align.CENTER)
-        vbox.set_valign(Gtk.Align.CENTER)
-
-        # Title
-        title = Gtk.Label()
-        title.set_markup(
-            '<span font="monospace 18" weight="bold" foreground="#00ffff">'
-            "FAN CTRL — Keyboard Shortcuts</span>"
-        )
-        vbox.pack_start(title, False, False, 8)
-
-        # Shortcut grid
-        grid = Gtk.Grid()
-        grid.set_column_spacing(20)
-        grid.set_row_spacing(6)
-        grid.set_halign(Gtk.Align.CENTER)
-
-        for i, (key, _mod, label, desc) in enumerate(SHORTCUTS):
-            key_label = Gtk.Label()
-            key_label.set_halign(Gtk.Align.END)
-            key_label.get_style_context().add_class("help-key")
-            key_label.set_markup(
-                f'<span font="monospace 13" weight="bold" foreground="#ff9900">'
-                f"{label}</span>"
-            )
-            grid.attach(key_label, 0, i, 1, 1)
-
-            desc_label = Gtk.Label(label=desc, xalign=0)
-            desc_label.get_style_context().add_class("help-desc")
-            desc_label.set_markup(
-                f'<span font="sans 12" foreground="#e0e0e0">{desc}</span>'
-            )
-            grid.attach(desc_label, 1, i, 1, 1)
-
-        vbox.pack_start(grid, False, False, 0)
-
-        # Dismiss hint
-        hint = Gtk.Label()
-        hint.set_markup(
-            '<span font="sans 11" foreground="#858392">'
-            "Press Escape, F12, or any key to dismiss</span>"
-        )
-        vbox.pack_start(hint, False, False, 8)
-
-        overlay.add(vbox)
-        overlay.show_all()
-        overlay.set_visible(False)
-        self._overlay = overlay
-        return overlay
-
-    def toggle(self) -> None:
-        if self._visible:
-            self.hide()
-        else:
-            self.show()
-
-    def show(self) -> None:
-        if self._overlay is not None:
-            self._visible = True
-            self._overlay.set_visible(True)
-            self._overlay.grab_focus()
-
-    def hide(self) -> None:
-        if self._overlay is not None:
-            self._visible = False
-            self._overlay.set_visible(False)
-
-    def _on_key(self, _widget: Any, event: Any) -> bool:
-        self.hide()
-        return True
 
     @property
     def is_visible(self) -> bool:
-        return self._visible
+        return bool(self._widget is not None and self._widget.get_visible())
 
+    def create(self, window: Any) -> Any:
+        """Create and return the overlay widget for embedding in a Gtk.Overlay."""
+        if self._widget is not None:
+            return self._widget
+        self._window = window
+        from fan_control.gui.runtime import ensure_gtk3
 
-def _require_gtk() -> tuple[Any, Any]:
-    from fan_control.gui import require_gtk
-    return require_gtk()
+        Gtk, _Gdk, _GLib, _Gio = ensure_gtk3()
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        outer.set_halign(Gtk.Align.CENTER)
+        outer.set_valign(Gtk.Align.CENTER)
+
+        frame = Gtk.Frame()
+        frame.get_style_context().add_class("help-overlay")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+
+        title = Gtk.Label(label="Keyboard Shortcuts")
+        title.get_style_context().add_class("help-title")
+        box.pack_start(title, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=16, row_spacing=6)
+        for i, (_key, _mod, label, desc) in enumerate(SHORTCUTS):
+            key_lbl = Gtk.Label(label=label, xalign=1)
+            key_lbl.get_style_context().add_class("help-key")
+            desc_lbl = Gtk.Label(label=desc, xalign=0)
+            desc_lbl.get_style_context().add_class("help-desc")
+            grid.attach(key_lbl, 0, i, 1, 1)
+            grid.attach(desc_lbl, 1, i, 1, 1)
+        box.pack_start(grid, False, False, 0)
+
+        hint = Gtk.Label(label="Press F12 or Esc to close")
+        hint.get_style_context().add_class("dim-label")
+        box.pack_start(hint, False, False, 4)
+
+        frame.add(box)
+        outer.pack_start(frame, False, False, 0)
+        outer.show_all()
+        self._widget = outer
+        return outer
+
+    def show(self) -> None:
+        if self._widget is not None:
+            self._widget.show_all()
+
+    def hide(self) -> None:
+        if self._widget is not None:
+            self._widget.hide()
+
+    def toggle(self, _window: Any = None) -> None:
+        if self._widget is None and (_window or self._window) is not None:
+            self.create(_window or self._window)
+        if self.is_visible:
+            self.hide()
+        else:
+            self.show()

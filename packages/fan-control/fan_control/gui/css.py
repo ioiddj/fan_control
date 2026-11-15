@@ -271,8 +271,9 @@ label {
 
 def apply_magi_css(screen: Any | None = None) -> None:
     """Load Magi hard-box CSS onto the default Gdk screen (once per process)."""
-    from gi.repository import Gdk, Gtk
+    from fan_control.gui.runtime import ensure_gtk3
 
+    Gtk, Gdk, _GLib, _Gio = ensure_gtk3()
     provider = Gtk.CssProvider()
     provider.load_from_data(_CSS.encode("utf-8"))
     target = screen if screen is not None else Gdk.Screen.get_default()

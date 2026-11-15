@@ -54,6 +54,8 @@ COMMANDS
   safety     Check a profile or fan map; never writes hardware
   apply      Apply a profile or fan map (dry-run by default; --execute writes)
   profiles   List built-in and user profiles
+  gui        Launch the tray icon and control window
+  tui        Launch the terminal UI
   enforcer   status | once | restart  (fan-enforcer.service)
   hold       Sample PWM/RPM for N seconds; fail if duty collapses
   off|max|auto|set|level
@@ -87,6 +89,9 @@ FAN TARGETS
 EXAMPLES
   fanctl triage --json
   fanctl status
+  fanctl gui
+  fanctl gui --panel
+  fanctl tui
   fanctl safety --profile "Broken GPU Fan"
   fanctl apply --profile "Broken GPU Fan"           # preview
   fanctl apply --profile "Broken GPU Fan" --execute # write
@@ -942,6 +947,61 @@ def cmd_enforcer(args: argparse.Namespace) -> int:
     return EX_OK
 
 
+def cmd_gui(args: argparse.Namespace) -> int:
+    """Launch the tray icon and control window (detached)."""
+    import shutil
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return _die("no graphical display available (DISPLAY/WAYLAND_DISPLAY unset)", EX_RUNTIME)
+
+    gui_args = ["--panel"] if getattr(args, "panel", False) else []
+    exe = shutil.which("fan-control")
+    if exe:
+        cmd = [exe, *gui_args]
+    else:
+        cmd = [sys.executable, "-m", "fan_control.gui.surface", *gui_args]
+
+    try:
+        popen_kwargs: dict[str, Any] = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "stdin": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+    except OSError as e:
+        return _die(f"failed to launch GUI: {e}", EX_RUNTIME)
+
+    payload = {"launched": True, "pid": proc.pid, "command": cmd, "panel": bool(gui_args)}
+    _emit(payload, bool(getattr(args, "json", False)),
+          lambda d: print(f"launched fan-control (pid {d['pid']})"))
+    return EX_OK
+
+
+def cmd_tui(args: argparse.Namespace) -> int:
+    """Launch the terminal UI (foreground)."""
+    import shutil
+
+    exe = shutil.which("fan-control-tui")
+    if exe:
+        cmd = [exe]
+        try:
+            return int(subprocess.call(cmd))
+        except OSError as e:
+            return _die(f"failed to launch TUI: {e}", EX_RUNTIME)
+    try:
+        from .app import main as tui_main
+    except Exception as e:
+        return _die(f"failed to load TUI: {e}", EX_RUNTIME)
+    try:
+        result = tui_main()
+    except KeyboardInterrupt:
+        return 130
+    return int(result) if result is not None else EX_OK
+
+
 def cmd_hold(args: argparse.Namespace) -> int:
     """Sample PWM/RPM over time; fail if shared duty collapses to 0."""
     seconds = float(args.seconds)
@@ -1235,6 +1295,19 @@ def build_parser() -> argparse.ArgumentParser:
              "List built-in (*) and user profiles.",
              [f"{PROGRAM} profiles", f"{PROGRAM} profiles --json"], cmd_profiles)
     _add_json(p)
+
+    p = _sub(sub, "gui", "launch the tray icon and control window",
+             "Start the graphical surface (tray icon + control window). "
+             "Runs detached so the CLI returns immediately.",
+             [f"{PROGRAM} gui", f"{PROGRAM} gui --panel"], cmd_gui)
+    _add_json(p)
+    p.add_argument("--panel", action="store_true",
+                   help="open the control window immediately")
+
+    p = _sub(sub, "tui", "launch the terminal UI",
+             "Start the interactive terminal interface in the foreground.",
+             [f"{PROGRAM} tui"], cmd_tui)
+
     profile = _sub(sub, "profile", "create/read/update/delete profiles",
                    "Save and manage fan profiles, without touching hardware.",
                    ["fanctl profile create Quiet --fans {\"1\":255,\"3\":0}",

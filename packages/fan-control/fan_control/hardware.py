@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from .ec import (  # noqa: F401 - re-exported: these names are this module's API
     COOLING_DEVICE_GLOB,
@@ -24,6 +25,20 @@ from .ec import (  # noqa: F401 - re-exported: these names are this module's API
 HWMON_GLOB = "/sys/class/hwmon/hwmon*"
 I8K_PATH = Path("/sys/devices/platform/i8042/psaux")
 MODULE_NAME = "dell_smm_hwmon"
+
+# Static hwmon layout cache:
+# (hwmon_dirs_tuple, fan_hwmon_path, fan_indices, temp_sensors, fan_static)
+# temp_sensors: [(full_label, input_path), ...]
+# fan_static: {index: (label, pwm_max, pwm_min, rpm_max)}
+# Values are read fresh each discover().
+_DISCOVER_CACHE: tuple[
+    tuple[str, ...], Path | None, list[int], list[tuple[str, Path]], dict[int, tuple[str, int, int, int]]
+] | None = None
+
+_NVIDIA_SMI_PATH: str | None = None
+_NVIDIA_SMI_LOOKED_UP: bool = False
+_NVIDIA_STATE_CACHE: tuple[float, GpuState] | None = None
+_NVIDIA_STATE_TTL = 5.0
 
 
 @dataclass
@@ -104,11 +119,9 @@ def load_module() -> bool:
         return False
 
 
-def _find_hwmon() -> Optional[Path]:
+def _find_hwmon() -> Path | None:
     """Find the hwmon directory created by dell_smm_hwmon."""
-    import glob as globmod
-
-    for hwmon_dir in sorted(globmod.glob(HWMON_GLOB)):
+    for hwmon_dir in sorted(glob.glob(HWMON_GLOB)):
         name_file = Path(hwmon_dir) / "name"
         if name_file.exists():
             try:
@@ -125,49 +138,77 @@ def _find_hwmon() -> Optional[Path]:
     return None
 
 
+def _build_discover_cache() -> tuple[
+    tuple[str, ...], Path | None, list[int], list[tuple[str, Path]], dict[int, tuple[str, int, int, int]]
+]:
+    hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
+    temp_sensors: list[tuple[str, Path]] = []
+    for hwmon_dir in hwmon_dirs:
+        base = Path(hwmon_dir)
+        hwmon_name = _read_str(base / "name") or ""
+        for tf in sorted(base.glob("temp*_input")):
+            label_file = tf.parent / tf.name.replace("_input", "_label")
+            label = _read_str(label_file) or tf.stem.replace("_input", "")
+            full_label = f"{hwmon_name}/{label}" if hwmon_name else label
+            temp_sensors.append((full_label, tf))
+
+    fan_hwmon = _find_hwmon()
+    fan_indices: list[int] = []
+    fan_static: dict[int, tuple[str, int, int, int]] = {}
+    if fan_hwmon is not None:
+        for i in range(1, 9):
+            if not (fan_hwmon / f"fan{i}_input").exists():
+                continue
+            fan_indices.append(i)
+            label = _read_str(fan_hwmon / f"fan{i}_label") or f"Fan {i}"
+            pwm_max = _read_int(fan_hwmon / f"pwm{i}_max") or 255
+            pwm_min = _read_int(fan_hwmon / f"pwm{i}_min") or 0
+            rpm_max = _read_int(fan_hwmon / f"fan{i}_max") or 0
+            fan_static[i] = (label, pwm_max, pwm_min, rpm_max)
+    return hwmon_dirs, fan_hwmon, fan_indices, temp_sensors, fan_static
+
+
+def _discover_layout() -> tuple[Path | None, list[int], list[tuple[str, Path]], dict[int, tuple[str, int, int, int]]]:
+    global _DISCOVER_CACHE
+    hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
+    if _DISCOVER_CACHE is not None and _DISCOVER_CACHE[0] == hwmon_dirs:
+        cached_hwmon = _DISCOVER_CACHE[1]
+        if cached_hwmon is None or cached_hwmon.exists():
+            return _DISCOVER_CACHE[1], list(_DISCOVER_CACHE[2]), list(_DISCOVER_CACHE[3]), dict(_DISCOVER_CACHE[4])
+    _DISCOVER_CACHE = _build_discover_cache()
+    return _DISCOVER_CACHE[1], list(_DISCOVER_CACHE[2]), list(_DISCOVER_CACHE[3]), dict(_DISCOVER_CACHE[4])
+
+
 def discover() -> SystemState:
     """Probe hardware and return current system state."""
     state = SystemState()
     state.module_loaded = is_module_loaded()
 
+    hwmon, fan_indices, temp_sensors, fan_static = _discover_layout()
+
     # Always read temperatures from ALL hwmon devices
-    import glob as globmod
+    for full_label, tf in temp_sensors:
+        val = _read_int(tf)
+        if val is None:
+            continue
+        state.temperatures[full_label] = val / 1000.0
 
-    for hwmon_dir in globmod.glob(HWMON_GLOB):
-        temp_files = sorted(Path(hwmon_dir).glob("temp*_input"))
-        for tf in temp_files:
-            val = _read_int(tf)
-            if val is None:
-                continue
-            temp_c = val / 1000.0
-            label_file = tf.parent / tf.name.replace("_input", "_label")
-            label = _read_str(label_file) or tf.stem.replace("_input", "")
-            name_file = tf.parent / "name"
-            hwmon_name = _read_str(name_file) or ""
-            full_label = f"{hwmon_name}/{label}" if hwmon_name else label
-            state.temperatures[full_label] = temp_c
-
-    # Find fan control hwmon (dell_smm_hwmon or i8k)
-    hwmon = _find_hwmon()
     if hwmon is None:
         return state
 
     state.hwmon_path = str(hwmon)
 
     # Read fans — detect which fan numbers exist (fan1/fan3 on m15 R2)
-    for i in range(1, 9):
-        fan_label_path = hwmon / f"fan{i}_label"
-        fan_input_path = hwmon / f"fan{i}_input"
-        if not fan_input_path.exists():
-            continue
+    for i in fan_indices:
+        label, pwm_max, pwm_min, rpm_max = fan_static.get(i, (f"Fan {i}", 255, 0, 0))
         fan = FanState(index=i)
-        fan.label = _read_str(fan_label_path) or f"Fan {i}"
-        fan.rpm = _read_int(fan_input_path) or 0
+        fan.label = label
+        fan.rpm = _read_int(hwmon / f"fan{i}_input") or 0
         fan.pwm = _read_int(hwmon / f"pwm{i}") or 0
         fan.pwm_enable = _read_int(hwmon / f"pwm{i}_enable") or 0
-        fan.pwm_max = _read_int(hwmon / f"pwm{i}_max") or 255
-        fan.pwm_min = _read_int(hwmon / f"pwm{i}_min") or 0
-        fan.rpm_max = _read_int(hwmon / f"fan{i}_max") or 0
+        fan.pwm_max = pwm_max
+        fan.pwm_min = pwm_min
+        fan.rpm_max = rpm_max
         state.fans.append(fan)
 
     return state
@@ -192,30 +233,20 @@ def set_auto(hwmon_path: str, fan_index: int) -> bool:
 
 
 def set_fan_off(hwmon_path: str, fan_index: int) -> bool:
-    """Command a single fan to stop.
+    """Command a single fan to stop via per-fan PWM.
 
-    On m15 R2 the PWM duty is shared: a bare off write can re-drive or
-    stall the other fan depending on write order. Refuse a *bare* partial
-    shutdown that would leave another fan dead while it still needs air.
-    Use :func:`apply_fans` for multi-fan profiles (on-fans first, then off).
+    Writes manual enable=1 and PWM=0 for this fan only. It does NOT touch the
+    shared cooling-level register — that is owned by :func:`apply_fans` /
+    :func:`fan_control.ec.apply_plan`, which orders writes correctly
+    (on-fans first, then off-fans, shared level written once after).
+
+    Because the off is held by this fan's own PWM register rather than the
+    shared bus level, the fan stays off even while another fan runs at full
+    duty on the same bus. Off is a manual override: it stays off until the
+    operator explicitly returns the fan to auto or sets it to a duty.
     """
-    hw = Path(hwmon_path)
-    others_on = False
-    for i in range(1, 9):
-        if i == fan_index or not (hw / f"fan{i}_input").exists():
-            continue
-        pwm = _read_int(hw / f"pwm{i}") or 0
-        rpm = _read_int(hw / f"fan{i}_input") or 0
-        if pwm > 0 or rpm > 200:
-            others_on = True
-            break
-    if others_on:
-        # Shared bus: bare independent off is unsafe — use apply_fans.
-        return False
     set_manual(hwmon_path, fan_index, True)
-    ok = set_pwm(hwmon_path, fan_index, 0)
-    set_fan_level(hwmon_path, fan_index, 0)
-    return ok
+    return set_pwm(hwmon_path, fan_index, 0)
 
 
 def set_fan_max(hwmon_path: str, fan_index: int) -> bool:
@@ -242,7 +273,7 @@ def set_fan_level(hwmon_path: str, fan_index: int, level: int) -> bool:
     return set_level(fan_index, level)
 
 
-def get_fan_level(fan_index: int) -> Optional[int]:
+def get_fan_level(fan_index: int) -> int | None:
     """Read a fan's current discrete EC level, if exposed."""
     return get_level(fan_index)
 
@@ -310,14 +341,14 @@ class CpuState:
     energy_pref: str = ""
 
 
-def _read_int_file(path: Path) -> Optional[int]:
+def _read_int_file(path: Path) -> int | None:
     try:
         return int(path.read_text().strip())
     except (FileNotFoundError, ValueError, PermissionError, OSError):
         return None
 
 
-def _read_str_file(path: Path) -> Optional[str]:
+def _read_str_file(path: Path) -> str | None:
     try:
         return path.read_text().strip()
     except (FileNotFoundError, PermissionError, OSError):
@@ -419,17 +450,38 @@ class GpuState:
     available: bool = False
 
 
-def _find_nvidia_smi() -> Optional[str]:
+def _find_nvidia_smi() -> str | None:
     """Find nvidia-smi binary."""
+    global _NVIDIA_SMI_PATH, _NVIDIA_SMI_LOOKED_UP
+    if _NVIDIA_SMI_LOOKED_UP:
+        return _NVIDIA_SMI_PATH
     import shutil
-    return shutil.which("nvidia-smi")
+    _NVIDIA_SMI_PATH = shutil.which("nvidia-smi")
+    _NVIDIA_SMI_LOOKED_UP = True
+    return _NVIDIA_SMI_PATH
 
 
-def get_nvidia_state() -> GpuState:
+def get_nvidia_state(force: bool = False) -> GpuState:
     """Read NVIDIA GPU state via nvidia-smi."""
+    global _NVIDIA_STATE_CACHE
+    now = time.monotonic()
+    if not force and _NVIDIA_STATE_CACHE is not None and (now - _NVIDIA_STATE_CACHE[0]) < _NVIDIA_STATE_TTL:
+        cached = _NVIDIA_STATE_CACHE[1]
+        return GpuState(
+            gpu_type=cached.gpu_type,
+            name=cached.name,
+            power_limit_w=cached.power_limit_w,
+            power_max_w=cached.power_max_w,
+            clock_max_mhz=cached.clock_max_mhz,
+            clock_min_mhz=cached.clock_min_mhz,
+            clock_cur_mhz=cached.clock_cur_mhz,
+            available=cached.available,
+        )
+
     state = GpuState(gpu_type="nvidia")
     smi = _find_nvidia_smi()
     if not smi:
+        _NVIDIA_STATE_CACHE = (now, state)
         return state
 
     try:
@@ -452,6 +504,7 @@ def get_nvidia_state() -> GpuState:
     except (subprocess.TimeoutExpired, ValueError, IndexError):
         pass
 
+    _NVIDIA_STATE_CACHE = (now, state)
     return state
 
 

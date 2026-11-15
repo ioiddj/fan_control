@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import time
 from collections import deque
 from pathlib import Path
 
@@ -24,7 +26,7 @@ from textual.widgets import (
 )
 from textual_plotext import PlotextPlot
 
-from . import config, hardware
+from . import config, hardware, intent
 from .paths import repo_root
 from .socket_server import CommandHandler, serve
 from .ui import (
@@ -160,6 +162,7 @@ class FanControlApp(App):
     # ── lifecycle ──
 
     def on_mount(self) -> None:
+        self._status_sticky_until = 0.0
         self._timer: Timer = self.set_interval(2.0, self._tick)
         self._apply_compact(self.size.width, self.size.height)
         self._update_section_headers()
@@ -202,7 +205,7 @@ class FanControlApp(App):
 
     def _update_section_headers(self) -> None:
         w = self._main_width()
-        try:
+        with contextlib.suppress(Exception):
             self.query_one("#temps-label", Static).update(
                 section_header("temperatures", w)
             )
@@ -215,8 +218,6 @@ class FanControlApp(App):
             self.query_one("#chart-label", Static).update(
                 section_header("fan rpm history", w)
             )
-        except Exception:
-            pass
 
     # ── socket commands (unchanged behavior) ──
 
@@ -250,8 +251,7 @@ class FanControlApp(App):
 
     def _cmd_all_off(self) -> str:
         if h := self._require():
-            hardware.set_fan_off(h, 1)
-            hardware.set_fan_off(h, 3)
+            hardware.apply_fans(h, {1: 0, 3: 0})
             return "all off"
         return "no hwmon"
 
@@ -271,8 +271,7 @@ class FanControlApp(App):
 
     def _cmd_panic(self) -> str:
         if h := self._require():
-            hardware.set_fan_off(h, 1)
-            hardware.set_fan_off(h, 3)
+            hardware.apply_fans(h, {1: 0, 3: 0})
             return "panic off"
         return "no hwmon"
 
@@ -507,10 +506,8 @@ class FanControlApp(App):
             try:
                 plt.theme("dark")
             except Exception:
-                try:
+                with contextlib.suppress(Exception):
                     plt.theme("textual-design-dark")
-                except Exception:
-                    pass
             plt.xlabel("time")
             plt.ylabel("rpm")
         except Exception:
@@ -557,6 +554,13 @@ class FanControlApp(App):
     def action_fan1_off(self) -> None:
         if h := self._require():
             self._snap()
+            try:
+                intent.commit({1: 0, 3: -1})
+            except intent.IntentRefused as e:
+                self._status(str(e), DANGER, sticky=True)
+                return
+            except (OSError, PermissionError) as e:
+                self._status(f"intent not saved: {e}", DANGER, sticky=True)
             hardware.set_fan_off(h, 1)
             config.append_log("fan1 off")
             self.call_later(self._refresh)
@@ -564,6 +568,10 @@ class FanControlApp(App):
     def action_fan1_max(self) -> None:
         if h := self._require():
             self._snap()
+            try:
+                intent.commit({1: 255, 3: -1})
+            except (intent.IntentRefused, OSError, PermissionError) as e:
+                self._status(f"intent: {e}", WARN, sticky=True)
             hardware.set_fan_max(h, 1)
             config.append_log("fan1 max")
             self.call_later(self._refresh)
@@ -571,9 +579,12 @@ class FanControlApp(App):
     def action_fan3_off(self) -> None:
         if h := self._require():
             self._snap()
-            # Profile apply: on-fans first (CPU max), then GPU off — same
-            # order as fan_daemon GOOD config. set_fan_off alone refuses
-            # while fan1 spins (shared-bus safety).
+            # Record intent so the root enforcer holds GPU-off across EC reverts.
+            try:
+                intent.commit({1: 255, 3: 0})
+            except (intent.IntentRefused, OSError, PermissionError) as e:
+                self._status(f"intent: {e}", WARN, sticky=True)
+            # Profile apply: on-fans first (CPU max), then GPU off.
             hardware.apply_fans(h, {1: 255, 3: 0})
             config.append_log("gpu off (hold)")
             self.call_later(self._refresh)
@@ -581,6 +592,10 @@ class FanControlApp(App):
     def action_fan3_max(self) -> None:
         if h := self._require():
             self._snap()
+            try:
+                intent.commit({1: -1, 3: 255})
+            except (intent.IntentRefused, OSError, PermissionError) as e:
+                self._status(f"intent: {e}", WARN, sticky=True)
             hardware.set_fan_max(h, 3)
             config.append_log("fan3 max")
             self.call_later(self._refresh)
@@ -606,6 +621,14 @@ class FanControlApp(App):
             new_pwm = min(sel["pwm"] + 26, sel["pwm_max"])
             hardware.set_manual(h, sel["index"], True)
             hardware.set_pwm(h, sel["index"], new_pwm)
+            # Record intent so the enforcer holds the change across EC reverts.
+            try:
+                current = intent.load()
+                target = {i: it.duty for i, it in current.items()}
+                target[sel["index"]] = new_pwm
+                intent.commit(target)
+            except intent.IntentRefused:
+                pass
             config.append_log(f"{sel['label']} → {new_pwm}")
             self.call_later(self._refresh)
 
@@ -620,6 +643,13 @@ class FanControlApp(App):
             new_pwm = max(sel["pwm"] - 26, 0)
             hardware.set_manual(h, sel["index"], True)
             hardware.set_pwm(h, sel["index"], new_pwm)
+            try:
+                current = intent.load()
+                target = {i: it.duty for i, it in current.items()}
+                target[sel["index"]] = new_pwm
+                intent.commit(target)
+            except intent.IntentRefused:
+                pass
             config.append_log(f"{sel['label']} → {new_pwm}")
             self.call_later(self._refresh)
 
@@ -631,8 +661,7 @@ class FanControlApp(App):
     def action_all_off(self) -> None:
         if h := self._require():
             self._snap()
-            hardware.set_fan_off(h, 1)
-            hardware.set_fan_off(h, 3)
+            hardware.apply_fans(h, {1: 0, 3: 0})
             config.append_log("ALL off")
             self.call_later(self._refresh)
 
@@ -641,6 +670,10 @@ class FanControlApp(App):
             self._snap()
             hardware.set_fan_max(h, 1)
             hardware.set_fan_max(h, 3)
+            try:
+                intent.commit({1: 255, 3: 255})
+            except (intent.IntentRefused, OSError, PermissionError) as e:
+                self._status(f"intent: {e}", WARN, sticky=True)
             config.append_log("ALL max")
             self.call_later(self._refresh)
 
@@ -649,14 +682,17 @@ class FanControlApp(App):
             self._snap()
             hardware.set_auto(h, 1)
             hardware.set_auto(h, 3)
+            try:
+                intent.commit({1: -1, 3: -1})
+            except (intent.IntentRefused, OSError, PermissionError) as e:
+                self._status(f"intent: {e}", WARN, sticky=True)
             config.append_log("auto/balanced")
             self.call_later(self._refresh)
 
     def action_emergency_off(self) -> None:
         if h := self._require():
             self._snap()
-            hardware.set_fan_off(h, 1)
-            hardware.set_fan_off(h, 3)
+            hardware.apply_fans(h, {1: 0, 3: 0})
             config.append_log("*** EMERGENCY OFF ***")
             self.call_later(self._refresh)
 
@@ -723,13 +759,14 @@ class FanControlApp(App):
             return
         profile = config.load_profile(name)
         if not profile:
-            self._status(f"profile not found: {name}", DANGER)
+            self._status(f"profile not found: {name}", DANGER, sticky=True)
             return
         if not self.hwmon:
             self._status(
                 f"{_c(WARN, 'cannot apply profile')}"
                 f"  {_c(FG_MUTED, '·')}"
                 f" {_c(FG_FAINT, 'dell_smm_hwmon not loaded — press m for instructions')}",
+                sticky=True,
             )
             self.query_one("#profile-select", Select).clear()
             return
@@ -737,21 +774,41 @@ class FanControlApp(App):
             self._snap()
             fans, notes, refusal = config.check_profile_safety(profile.fans)
             if refusal:
-                self._status(refusal, DANGER)
+                self._status(refusal, DANGER, sticky=True)
                 self.query_one("#profile-select", Select).clear()
                 return
             if not hardware.apply_fans(h, fans):
                 notes.append("pwm write failed (root?)")
+            try:
+                intent.commit(fans)
+            except intent.IntentRefused as e:
+                notes.append(f"intent refused: {e}")
+            except (OSError, PermissionError) as e:
+                notes.append(f"intent not saved: {e}")
             extra = self._apply_profile_cpu_gpu(profile)
             extra_txt = (
                 f"  ·  {_c(FG_MUTED, ' + '.join(extra + notes))}" if extra or notes else ""
             )
             config.append_log(f"loaded: {name}")
-            self._status(f"loaded {_c(SUCCESS, name)}{extra_txt}")
+            self._status(f"loaded {_c(SUCCESS, name)}{extra_txt}", sticky=True)
             self.query_one("#profile-select", Select).clear()
             self.call_later(self._refresh)
 
-    def _status(self, text: str, color: str = FG_MUTED) -> None:
+    def _status(
+        self,
+        text: str,
+        color: str = FG_MUTED,
+        *,
+        sticky: bool = False,
+        force: bool = False,
+    ) -> None:
+        now = time.monotonic()
+        if not force and not sticky and now < getattr(self, "_status_sticky_until", 0.0):
+            return
+        if sticky:
+            self._status_sticky_until = now + 4.0
+        elif force:
+            self._status_sticky_until = 0.0
         # If text already contains markup spans, don't double-wrap
         if "[" in text and "]" in text:
             self.query_one("#status-line", Static).update(f" {text}")
@@ -777,7 +834,7 @@ class SaveProfileScreen(ModalScreen[None]):
             return
         name = self.query_one("#save-name", Input).value.strip()
         if not name:
-            self.query_one("#save-lbl").update(_c(DANGER, "name required"))
+            self.query_one("#save-lbl", Label).update(_c(DANGER, "name required"))
             return
         app: FanControlApp = self.app  # type: ignore[assignment]
         if not app.hwmon:
@@ -793,11 +850,9 @@ class SaveProfileScreen(ModalScreen[None]):
             cpu_no_turbo=bool(cpu.no_turbo),
         )
         config.append_log(f"profile saved: {name}")
-        app._status(f"saved {_c(SUCCESS, name)}")
-        try:
+        app._status(f"saved {_c(SUCCESS, name)}", sticky=True)
+        with contextlib.suppress(Exception):
             app.query_one("#sidebar", Sidebar).refresh_profiles()
-        except Exception:
-            pass
         self.dismiss()
 
 
@@ -817,12 +872,13 @@ class LoadProfileScreen(ModalScreen[None]):
             yield Button(_c(FG_MUTED, "cancel"), id="cancel-load")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "cancel-load":
+        btn_id = event.button.id or ""
+        if btn_id == "cancel-load":
             self.dismiss()
             return
         try:
-            idx = int(event.button.id.removeprefix("p-"))
-        except (ValueError, TypeError):
+            idx = int(btn_id.removeprefix("p-"))
+        except ValueError:
             self.dismiss()
             return
         profiles = config.list_profiles()
@@ -836,20 +892,32 @@ class LoadProfileScreen(ModalScreen[None]):
             return
         app: FanControlApp = self.app  # type: ignore[assignment]
         if not app.hwmon:
+            app._status(
+                f"{_c(WARN, 'cannot apply profile')}"
+                f"  {_c(FG_MUTED, '·')}"
+                f" {_c(FG_FAINT, 'dell_smm_hwmon not loaded')}",
+                sticky=True,
+            )
             self.dismiss()
             return
         app._snap()
         fans, notes, refusal = config.check_profile_safety(profile.fans)
         if refusal:
-            app._status(refusal, DANGER)
+            app._status(refusal, DANGER, sticky=True)
             self.dismiss()
             return
         if not hardware.apply_fans(app.hwmon, fans):
             notes.append("pwm write failed (root?)")
+        try:
+            intent.commit(fans)
+        except intent.IntentRefused as e:
+            notes.append(f"intent refused: {e}")
+        except (OSError, PermissionError) as e:
+            notes.append(f"intent not saved: {e}")
         extra = app._apply_profile_cpu_gpu(profile)
         extra_txt = f" · {' + '.join(extra + notes)}" if extra or notes else ""
         config.append_log(f"loaded: {name}")
-        app._status(f"loaded {_c(SUCCESS, name)}{extra_txt}")
+        app._status(f"loaded {_c(SUCCESS, name)}{extra_txt}", sticky=True)
         self.dismiss()
         app.call_later(app._refresh)
 

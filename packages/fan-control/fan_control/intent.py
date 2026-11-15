@@ -44,6 +44,10 @@ LEGACY_PATH = Path.home() / ".config" / "fan_control" / "desired.json"
 
 FORMAT_VERSION = 2
 
+# Cached by (path, mtime_ns, size). Intent is read on every enforcer tick;
+# parsing unchanged JSON on every pass is avoidable I/O and CPU.
+_PARSE_CACHE: dict[str, tuple[int, int, dict[int, FanIntent]]] = {}
+
 
 class IntentRefused(Exception):
     """Raised when a requested map violates the safety policy."""
@@ -158,7 +162,15 @@ def read_strict(path: Path) -> dict[int, FanIntent]:
     absent one; a corrupt primary must fall through to the next candidate
     rather than being reported as "no intent recorded".
     """
-    return parse(json.loads(path.read_text()))
+    st = path.stat()
+    key = str(path)
+    cached = _PARSE_CACHE.get(key)
+    stamp = (st.st_mtime_ns, st.st_size)
+    if cached is not None and cached[:2] == stamp:
+        return dict(cached[2])
+    parsed = parse(json.loads(path.read_text()))
+    _PARSE_CACHE[key] = (stamp[0], stamp[1], dict(parsed))
+    return parsed
 
 
 def load(path: Optional[Path] = None) -> dict[int, FanIntent]:
@@ -177,10 +189,13 @@ def load(path: Optional[Path] = None) -> dict[int, FanIntent]:
             got = read_strict(candidate)
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             if path is not None:
+                _PARSE_CACHE.pop(str(candidate), None)
                 return {}
+            _PARSE_CACHE.pop(str(candidate), None)
             continue
         if got:
             return got
+        _PARSE_CACHE.pop(str(candidate), None)
     return {}
 
 
@@ -218,6 +233,7 @@ def save(intents: dict[int, FanIntent], path: Optional[Path] = None) -> Path:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _PARSE_CACHE.pop(str(target), None)
     return target
 
 

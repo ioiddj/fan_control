@@ -1,6 +1,6 @@
 [project]
 name = "fan-control"
-version = "0.1.0"
+version = "0.1.1"
 description = "Dell/Alienware fan control — TUI + GTK GUI + headless CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,7 +36,6 @@ fan-control-tui = "fan_control.app:main"
 fan-cli = "fan_control.cli:main"
 fan-ctl = "fan_control.ctl:main"
 fan-sample = "fan_control.sample:main"
-fan-control-tray = "fan_control.gui.tray:main"
 # Superseded by fan-control; kept because they are still installed entry points.
 
 [tool.setuptools.package-data]

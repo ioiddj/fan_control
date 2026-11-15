@@ -37,6 +37,7 @@ rather than relying on the unit to paper over it.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import glob
 import json
 import signal
@@ -106,9 +107,18 @@ def find_hwmon() -> Optional[Path]:
     return None
 
 
+_FAN_CACHE: dict[str, tuple[tuple[int, ...], float]] = {}
+
+
 def discover_fans(hwmon: Path) -> list[int]:
     """The fan indices this hwmon exposes."""
-    return [i for i in range(1, 9) if (hwmon / f"fan{i}_input").exists()]
+    key = str(hwmon)
+    cached = _FAN_CACHE.get(key)
+    if cached is not None:
+        return list(cached[0])
+    fans = tuple(i for i in range(1, 9) if (hwmon / f"fan{i}_input").exists())
+    _FAN_CACHE[key] = (fans, 0.0)
+    return list(fans)
 
 
 def load_desired(path: Optional[Path] = None) -> dict[int, int]:
@@ -135,10 +145,12 @@ def resolve_intents(
     """
     scoped = {idx: desired[idx] for idx in fans if idx in desired}
     p = ec.plan(scoped)
-    if p.dropped:
+    if p.conflicted:
         _warn_once(
-            f"mixed:{p.dropped}:{sorted(p.on)}",
-            f"fan_enforcer: {p.notes[0]} (see ISS-010)",
+            f"mixed:{sorted(p.off)}:{sorted(p.on)}",
+            f"fan_enforcer: honoured off override for fan(s) {sorted(p.off)} "
+            f"while {sorted(p.on)} run; shared bus holds duty, off held by per-fan PWM "
+            f"(see ISS-010)",
         )
     else:
         # Nothing unexpressible this pass: let a cleared condition be
@@ -148,16 +160,33 @@ def resolve_intents(
     return p.on, p.off, p.autos
 
 
-def apply_once(hwmon: Path, fans: list[int], desired: dict[int, int]) -> None:
-    """Apply the desired state once.
+#: Last scoped intent signature actually written to hardware, per execution
+#: context. The planner runs every INTERVAL seconds; writing the same ECC
+#: state every pass is pure churn (~57,600 identical writes/day). Only write
+#: on change — the EC holds the last written duty until another plan arrives.
+#: ContextVar (not a plain global) scopes this per thread/context so the
+#: daemon loop and the GTK GUI callbacks never suppress each other's writes.
+_LAST_APPLIED: contextvars.ContextVar[tuple[tuple[int, int], ...] | None] = (
+    contextvars.ContextVar("fan_control_enforcer_last_applied", default=None)
+)
+
+
+def apply_once(hwmon: Path, fans: list[int], desired: dict[int, int]) -> bool:
+    """Apply the desired state once (no-op if identical to the last write).
 
     The write sequence lives in :func:`fan_control.ec.apply_plan`; this only
     scopes the intent to the fans this machine actually has and applies it.
+    Returns True when a hardware write happened.
     """
     scoped = {idx: desired[idx] for idx in fans if idx in desired}
     if not scoped:
-        return
+        return False
+    signature = tuple(sorted(scoped.items()))
+    if signature == _LAST_APPLIED.get():
+        return False
     ec.apply_plan(str(hwmon), ec.plan(scoped))
+    _LAST_APPLIED.set(signature)
+    return True
 
 
 def main(argv: Optional[list[str]] = None) -> int:

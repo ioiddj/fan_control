@@ -21,19 +21,17 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 
-import gi
-
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
-
 from fan_control import states, surface  # noqa: E402
+from fan_control.gui import GuiUnavailableError
+from fan_control.gui.runtime import ensure_gtk3
+from fan_control.gui.tray_icon import TrayIcon
 from fan_control.states import FanState  # noqa: E402
+
+Gtk, Gdk, GLib, _Gio = ensure_gtk3()
 
 
 def _root() -> str:
@@ -50,6 +48,7 @@ THERMAL_STATUS_CMD = [
 #: values. Polling it on the fan cadence would spawn sudo every two seconds, so
 #: it has its own much slower clock and is cached in between.
 THERMAL_POLL_SECONDS = 15.0
+THERMAL_STATE_PATH = Path("/tmp/thermal_guard_state.json")  # noqa: S108 - shared daemon state path (thermal_guard.STATE_PATH)
 
 THERMAL_RESTORE_CMD = [
     "sudo", "-n", "env", f"PYTHONPATH={_root()}",
@@ -74,15 +73,14 @@ class SurfaceApp:
         # instead of fighting the running surface for the real one.
         self._lock_path = lock_path
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fan-sample")
-        self._window: Optional[Gtk.Window] = None
-        self._icon: Any = None
-        self._icon_kind = "gtk"
+        self._window: Any = None
+        self._tray: TrayIcon | None = None
         self._timer: Optional[int] = None
-        self._status_labels: dict[str, Gtk.Label] = {}
-        self._state_buttons: dict[tuple[int, FanState], Any] = {}
-        self._profile_box: Optional[Gtk.Box] = None
+        self._status_labels: dict[str, Any] = {}
+        self._state_buttons: dict[tuple[int, Any], Any] = {}
+        self._profile_box: Any = None
         self._profile_grid: Any = None
-        self._profile_rows: dict[str, Gtk.Box] = {}
+        self._profile_rows: dict[str, Any] = {}
         self._fan_sliders: dict[int, tuple[Any, Any, tuple[FanState, ...]]] = {}
         self._sliders_updating: bool = False
         self._thermal_cache = ""
@@ -90,34 +88,12 @@ class SurfaceApp:
         self._lock: Any = None
         self._busy = threading.Lock()
         self._pending = False
+        self._built = False
+        self._pool_shutdown = False
 
     # ── tray ────────────────────────────────────────────────────────────────
 
-    def _build_icon(self) -> tuple[Any, str]:
-        """Return (icon, kind). XApp where available, Gtk.StatusIcon otherwise.
-
-        The two have genuinely different APIs and neither is a superset, so the
-        kind is returned and the callers branch on it rather than probing for
-        attributes and silently doing nothing when a name is missing.
-        """
-        try:
-            gi.require_version("XApp", "1.0")
-            from gi.repository import XApp
-            icon = XApp.StatusIcon()
-            icon.set_icon_name("fan-control")
-            return icon, "xapp"
-        except (ImportError, ValueError):
-            icon = Gtk.StatusIcon()
-            icon.set_from_icon_name("indicator-sensors-fan")
-            return icon, "gtk"
-
-    def _set_menu(self, icon: Any, kind: str, menu: Gtk.Menu) -> None:
-        if kind == "xapp":
-            icon.set_primary_menu(menu)
-        else:
-            icon.set_menu(menu)
-
-    def _build_menu(self) -> Gtk.Menu:
+    def _build_menu(self) -> Any:
         menu = Gtk.Menu()
         for item in self.ctl.menu_model():
             if item.kind is surface.ActionKind.PROFILE and not item.enabled:
@@ -138,17 +114,14 @@ class SurfaceApp:
         return menu
 
     def _refresh_menu(self) -> None:
-        if self._icon is None:
+        if self._tray is None:
             return
-        self._set_menu(self._icon, self._icon_kind, self._build_menu())
+        self._tray.set_menu(self._build_menu())
 
     def _set_tooltip(self, text: str) -> None:
-        if self._icon is None:
+        if self._tray is None:
             return
-        try:
-            self._icon.set_tooltip_text(text)
-        except Exception:
-            pass
+        self._tray.set_tooltip(text)
 
     def _on_activate(self, _widget: Any, item_id: str) -> None:
         try:
@@ -180,10 +153,26 @@ class SurfaceApp:
         win.connect("key-press-event", self._on_key)
         nb = Gtk.Notebook()
         nb.append_page(self._fans_page(), Gtk.Label(label="Fans"))
+        nb.append_page(self._profiles_page(), Gtk.Label(label="Profiles"))
         nb.append_page(self._thermal_page(), Gtk.Label(label="Thermal"))
         nb.append_page(self._sensors_page(), Gtk.Label(label="Sensors"))
         nb.append_page(self._help_page(), Gtk.Label(label="Help"))
-        win.add(nb)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.pack_start(nb, True, True, 0)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        footer.set_border_width(8)
+        close_btn = Gtk.Button(label="Close")
+        close_btn.connect("clicked", lambda *_: win.destroy())
+        save_btn = Gtk.Button(label="Save")
+        save_btn.connect("clicked", lambda *_: self._save_current_profile_dialog())
+        # Pulled to the right.
+        footer.pack_end(close_btn, False, False, 0)
+        footer.pack_end(save_btn, False, False, 0)
+        root.pack_start(footer, False, False, 0)
+
+        win.add(root)
         win.show_all()
         self._window = win
 
@@ -219,13 +208,13 @@ class SurfaceApp:
         finally:
             self._sliders_updating = False
 
-    def _create_profile_dialog(self, name: Optional[str] = None) -> None:
+    def _create_profile_dialog(self, name: str | None = None) -> None:
         self._profile_editor(profile_name=name, current=False)
 
     def _save_current_profile_dialog(self) -> None:
         self._profile_editor(current=True)
 
-    def _profile_editor(self, profile_name: Optional[str] = None,
+    def _profile_editor(self, profile_name: str | None = None,
                         current: bool = False) -> None:
         from fan_control.gui import require_gtk
         gi, Gtk = require_gtk()
@@ -359,8 +348,6 @@ class SurfaceApp:
                     self._refresh_profiles()
                 except Exception as exc:
                     self._notify(str(exc))
-        for w in (outer,):
-            pass
         dialog.destroy()
 
     def _rename_profile_dialog(self, name: str) -> None:
@@ -412,7 +399,7 @@ class SurfaceApp:
         """
         self._window = None
 
-    def _fans_page(self) -> Gtk.Box:
+    def _fans_page(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(12)
 
@@ -467,16 +454,24 @@ class SurfaceApp:
             frame.add(inner)
             box.pack_start(frame, False, False, 0)
 
-        box.pack_start(self._profiles_box(), False, False, 0)
         box.pack_start(self._shortcut_hint(), False, False, 0)
         return box
 
-    def _profiles_box(self) -> Gtk.Box:
+    def _profiles_page(self) -> Any:
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_border_width(12)
+        outer.pack_start(self._profiles_box(), True, True, 0)
+        scroll.add(outer)
+        return scroll
+
+    def _profiles_box(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._profile_box = box
 
         title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        label = Gtk.Label(label="Profiles")
+        label = Gtk.Label(label="Fan profiles")
         label.set_xalign(0)
         title_row.pack_start(label, True, True, 0)
 
@@ -576,7 +571,7 @@ class SurfaceApp:
             self._profile_grid.pack_start(empty, False, False, 0)
         self._profile_grid.show_all()
 
-    def _shortcut_hint(self) -> Gtk.Label:
+    def _shortcut_hint(self) -> Any:
         parts = "   ".join(f"{k} = {v}" for k, v in surface.SurfaceController.SHORTCUTS.items())
         lbl = Gtk.Label(label=parts)
         lbl.set_xalign(0)
@@ -602,7 +597,7 @@ class SurfaceApp:
 
     # ── thermal ─────────────────────────────────────────────────────────────
 
-    def _thermal_page(self) -> Gtk.Box:
+    def _thermal_page(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_border_width(12)
         readout = Gtk.Label(label="Reading thermal guard…")
@@ -645,13 +640,18 @@ class SurfaceApp:
 
     def _read_thermal_status(self) -> str:
         try:
-            proc = subprocess.run(THERMAL_STATUS_CMD, capture_output=True,
-                                  text=True, timeout=15)
-            if proc.returncode != 0:
-                return f"thermal guard not reachable (exit {proc.returncode})"
-            data = json.loads(proc.stdout)
-        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            if not THERMAL_STATE_PATH.exists():
+                return "thermal guard not running"
+            data = json.loads(THERMAL_STATE_PATH.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
             return f"thermal guard status unavailable: {exc}"
+        level = data.get("level", "?")
+        actions = data.get("actions") or {}
+        return (
+            f"Level {level}   package {data.get('pkg_c')}°C   gpu {data.get('gpu_c')}°C\n"
+            f"CPU max_perf {actions.get('max_perf')}%   turbo off: "
+            f"{bool(actions.get('no_turbo'))}   applied ok: {data.get('apply_ok')}"
+        )
         level = data.get("level", "?")
         actions = data.get("actions") or {}
         return (
@@ -662,7 +662,7 @@ class SurfaceApp:
 
     # ── sensors ─────────────────────────────────────────────────────────────
 
-    def _sensors_page(self) -> Gtk.Box:
+    def _sensors_page(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_border_width(12)
         self._sensors_view = Gtk.ScrolledWindow()
@@ -674,7 +674,7 @@ class SurfaceApp:
 
     # ── help ────────────────────────────────────────────────────────────────
 
-    def _help_page(self) -> Gtk.Box:
+    def _help_page(self) -> Any:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_border_width(12)
         target = self.ctl.help_target()
@@ -697,7 +697,11 @@ class SurfaceApp:
         if not target.exists():
             self._notify(f"Manual not installed at {target}")
             return
-        webbrowser.open(target.resolve().as_uri())
+        uri = target.resolve().as_uri()
+        try:
+            Gtk.show_uri_on_window(self._window, uri, Gdk.CURRENT_TIME)
+        except Exception as exc:
+            self._notify(f"Could not open manual: {exc}")
 
     # ── the one sampler ─────────────────────────────────────────────────────
 
@@ -797,7 +801,6 @@ class SurfaceApp:
         return False
 
     def _quit(self) -> None:
-        self._pool.shutdown(wait=False, cancel_futures=True)
         self.shutdown()
         Gtk.main_quit()
 
@@ -808,6 +811,14 @@ class SurfaceApp:
         a test without Gtk.main() blocking. Returns False if GTK or the display
         is unavailable, or another surface holds the lock.
         """
+        if self._built:
+            if show_panel:
+                GLib.idle_add(self._show_window)
+            return True
+        if Gtk is None:
+            print("fan-control: GTK 3 is unavailable; install python3-gi gir1.2-gtk-3.0",
+                  file=sys.stderr)
+            return False
         if not _have_display():
             print("fan-control: no display available; use `fanctl` instead",
                   file=sys.stderr)
@@ -822,16 +833,11 @@ class SurfaceApp:
             print(f"fan-control: {exc}", file=sys.stderr)
             return False
 
-        self._icon, self._icon_kind = self._build_icon()
-        # Signal support differs between the two backends and neither is
-        # guaranteed, so each is attempted independently and a backend that
-        # lacks one simply keeps its menu-driven behaviour.
-        for signal, handler in (("activate", lambda *_a: self._show_window()),
-                                ("popup-menu", lambda *_a: self._show_window())):
-            try:
-                self._icon.connect(signal, handler)
-            except TypeError:
-                pass
+        try:
+            self._tray = TrayIcon(on_activate=self._show_window)
+        except GuiUnavailableError as exc:
+            print(f"fan-control: {exc}", file=sys.stderr)
+            return False
         self._refresh_menu()
 
         # One timer drives the tooltip, the window and the menu. Two samplers
@@ -840,6 +846,7 @@ class SurfaceApp:
             int(surface.SAMPLE_SECONDS * 1000), self._tick
         )
         GLib.idle_add(self._tick)
+        self._built = True
         if show_panel:
             GLib.idle_add(self._show_window)
         return True
@@ -852,13 +859,17 @@ class SurfaceApp:
         return 0
 
     def shutdown(self) -> None:
-        """Stop sampling and release the lock. Safe to call twice."""
+        """Stop sampling, background work, and release the lock. Safe to call twice."""
         if self._timer is not None:
             GLib.source_remove(self._timer)
             self._timer = None
+        if not self._pool_shutdown:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool_shutdown = True
         if self._lock is not None:
             self._lock.close()
             self._lock = None
+        self._built = False
 
 
 def _profiles():

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Callable
 
 from fan_control.gui.charts import TimeSeriesChart
@@ -11,11 +10,11 @@ from fan_control.gui.charts import TimeSeriesChart
 # depends on. There used to be a second, near-identical implementation here
 # (fan_control/gui/fan_viz.py) behind an ImportError fallback; that is what
 # this import replaces.
-from fanviz.fan_widget import FanWidget as FanViz
+from fanviz.fan_widget import FanWidget as FanViz  # type: ignore[import-not-found]
 
 
 def build_dashboard_page(
-    on_fan_action: Callable[[str, int], None] | None = None,
+    on_fan_action: Callable[..., None] | None = None,
 ) -> Any:
     """Build the main dashboard page with fan visualizations and RPM chart."""
     gi, Gtk = _require_gtk()
@@ -62,10 +61,10 @@ def build_dashboard_page(
     # Store references for external access
     page._fc_card_box = card_box
     page._fc_chart = chart
-    page._fc_fan_vizs: list[FanViz] = []
-    page._fc_fan_cards: list[Any] = []
-    page._fc_fan_indices: list[int] = []
-    page._fc_selected_idx: int = 0
+    page._fc_fan_vizs = []
+    page._fc_fan_cards = []
+    page._fc_fan_indices = []
+    page._fc_selected_idx = 0
 
     def _on_auto(*_a: Any) -> None:
         if on_fan_action:
@@ -94,7 +93,7 @@ def build_dashboard_page(
 def create_fan_card(
     fan_index: int,
     label: str,
-    on_action: Callable[[str, int], None] | None = None,
+    on_action: Callable[..., None] | None = None,
 ) -> tuple[Any, FanViz]:
     """Create a single fan card widget with embedded FanViz."""
     gi, Gtk = _require_gtk()
@@ -179,9 +178,7 @@ def update_fan_card(card: Any, rpm: int, pwm: int, pwm_enable: int, pwm_max: int
 
 def update_chart(chart: TimeSeriesChart, fans: list[Any], timestamp: float | None = None) -> None:
     """Feed fan RPM data into the chart."""
-    ts = timestamp or time.time()
-    for i, fan in enumerate(fans):
-        chart.add_point(i, float(fan.rpm), ts)
+    chart.add_points([(i, float(fan.rpm)) for i, fan in enumerate(fans)], timestamp=timestamp)
 
 
 def _require_gtk() -> tuple[Any, Any]:

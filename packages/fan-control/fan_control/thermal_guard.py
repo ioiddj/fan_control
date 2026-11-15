@@ -53,6 +53,8 @@ INTEL_PSTATE = CPU_BASE / "intel_pstate"
 THROTTLE_PKG_PATH = CPU_BASE / "cpu0" / "thermal_throttle" / "package_throttle_count"
 THROTTLE_CORE_REL = Path("thermal_throttle") / "core_throttle_count"
 
+_TEMP_SENSOR_CACHE: tuple[tuple[str, ...], list[Path], Path | None, Path | None] | None = None
+
 
 def read_throttle_counts() -> tuple[int | None, int | None]:
     """Cumulative throttle events: (package, sum over cores).
@@ -86,54 +88,83 @@ def _write_int(path: Path, value: int) -> bool:
         return False
 
 
-def read_package_c() -> float | None:
-    """Highest coretemp reading (package or cores), °C."""
-    best: float | None = None
-    for d in glob.glob(HWMON_GLOB):
-        name_p = Path(d) / "name"
+def _build_temp_sensor_cache() -> tuple[tuple[str, ...], list[Path], Path | None, Path | None]:
+    hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
+    coretemp_inputs: list[Path] = []
+    dell_cpu: Path | None = None
+    dell_gpu: Path | None = None
+    for d in hwmon_dirs:
+        base = Path(d)
         try:
-            name = name_p.read_text().strip()
+            name = (base / "name").read_text().strip()
         except OSError:
             continue
-        if name != "coretemp":
+        if name == "coretemp":
+            coretemp_inputs.extend(sorted(base.glob("temp*_input")))
+        elif name == "dell_smm":
+            for lf in base.glob("temp*_label"):
+                try:
+                    lab = lf.read_text().strip().lower()
+                except OSError:
+                    continue
+                inp = base / lf.name.replace("_label", "_input")
+                if lab == "cpu":
+                    dell_cpu = inp
+                elif lab == "gpu":
+                    dell_gpu = inp
+    return hwmon_dirs, coretemp_inputs, dell_cpu, dell_gpu
+
+
+def _temp_sensor_paths() -> tuple[list[Path], Path | None, Path | None]:
+    global _TEMP_SENSOR_CACHE
+    hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
+    if _TEMP_SENSOR_CACHE is None or _TEMP_SENSOR_CACHE[0] != hwmon_dirs:
+        _TEMP_SENSOR_CACHE = _build_temp_sensor_cache()
+    return list(_TEMP_SENSOR_CACHE[1]), _TEMP_SENSOR_CACHE[2], _TEMP_SENSOR_CACHE[3]
+
+
+def read_package_c() -> float | None:
+    """Highest coretemp reading (package or cores), °C."""
+    coretemp_inputs, _cpu, _gpu = _temp_sensor_paths()
+    best: float | None = None
+    for tf in coretemp_inputs:
+        v = _read_int(tf)
+        if v is None:
             continue
-        for tf in Path(d).glob("temp*_input"):
-            v = _read_int(tf)
-            if v is None:
-                continue
-            c = v / 1000.0
-            if 0 < c < 150 and (best is None or c > best):
-                best = c
+        c = v / 1000.0
+        if 0 < c < 150 and (best is None or c > best):
+            best = c
+    if best is not None:
+        return best
+    # Fallback: rescan if cache missed (e.g. module loaded after startup)
+    _build = _build_temp_sensor_cache()
+    for tf in _build[1]:
+        v = _read_int(tf)
+        if v is None:
+            continue
+        c = v / 1000.0
+        if 0 < c < 150 and (best is None or c > best):
+            best = c
     return best
 
 
 def read_dell_cpu_gpu_c() -> tuple[float | None, float | None]:
     """dell_smm labeled CPU and GPU temps."""
-    cpu = gpu = None
-    for d in glob.glob(HWMON_GLOB):
-        try:
-            if (Path(d) / "name").read_text().strip() != "dell_smm":
-                continue
-        except OSError:
-            continue
-        labels = {}
-        for lf in Path(d).glob("temp*_label"):
-            idx = lf.name[4:lf.name.index("_")]
-            labels[idx] = lf
-        for idx, lf in labels.items():
-            try:
-                lab = lf.read_text().strip().lower()
-            except OSError:
-                continue
-            v = _read_int(Path(d) / f"temp{idx}_input")
-            if v is None:
-                continue
-            c = v / 1000.0
-            if lab == "cpu":
-                cpu = c
-            elif lab == "gpu":
-                gpu = c
-    return cpu, gpu
+    _coretemp, cpu_p, gpu_p = _temp_sensor_paths()
+
+    def _read_temp(p: Path | None) -> float | None:
+        if p is None:
+            return None
+        v = _read_int(p)
+        return None if v is None else v / 1000.0
+
+    cpu = _read_temp(cpu_p)
+    gpu = _read_temp(gpu_p)
+    if cpu is not None or gpu is not None:
+        return cpu, gpu
+    # Fallback rescan
+    _hw, _ct, cpu_p, gpu_p = _build_temp_sensor_cache()
+    return _read_temp(cpu_p), _read_temp(gpu_p)
 
 
 def read_nvidia_c() -> float | None:

@@ -80,11 +80,21 @@ def read_str(path: Path) -> Optional[str]:
         return None
 
 
-def find_cooling_device(fan_index: int) -> Optional[Path]:
+_COOLING_DEVICE_CACHE: dict[int, Path | None] = {}
+
+
+def find_cooling_device(fan_index: int) -> Path | None:
     """Find the cooling device backing fan <fan_index> (``dell-smm-fan<i>``)."""
+    cached = _COOLING_DEVICE_CACHE.get(fan_index)
+    if cached is not None:
+        if cached.exists():
+            return cached
+        _COOLING_DEVICE_CACHE.pop(fan_index, None)
     for cd in sorted(glob.glob(COOLING_DEVICE_GLOB)):
-        if read_str(Path(cd) / "type") == f"dell-smm-fan{fan_index}":
-            return Path(cd)
+        p = Path(cd)
+        if read_str(p / "type") == f"dell-smm-fan{fan_index}":
+            _COOLING_DEVICE_CACHE[fan_index] = p
+            return p
     return None
 
 
@@ -107,12 +117,14 @@ def get_level(fan_index: int) -> Optional[int]:
 
 @dataclass
 class Plan:
-    """The write plan for one posture, after the shared-level rules are applied.
+    """The write plan for one posture.
 
-    ``dropped`` lists the off requests that could not be honoured. They are
-    not an error: the shared register cannot hold one fan still while another
-    turns. They are reported, because silently dropping a request is how the
-    operator ends up with a posture they did not ask for.
+    Off requests are never silently dropped: an explicit ``0`` is a manual
+    override and is honoured by writing per-fan PWM 0 with manual enable. The
+    shared cooling level is never driven to 0 while any fan wants duty, so a
+    mixed posture (some on, some off) is flagged ``conflicted`` and the
+    operator must decide whether to accept that the off fan stays off even if
+    that means the on fan shares the bus.
     """
 
     on: dict[int, int] = field(default_factory=dict)
@@ -120,6 +132,7 @@ class Plan:
     autos: list[int] = field(default_factory=list)
     dropped: list[int] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    conflicted: bool = False
 
     @property
     def all_off(self) -> bool:
@@ -161,18 +174,27 @@ def plan(fans: dict[int, int]) -> Plan:
     if result.all_off or not offs:
         return result
 
-    # Mixed: something wants duty and something wants off. The shared register
-    # cannot give one fan air and the other none, so the off requests are
-    # dropped rather than the CPU fan being stopped. The CPU fan is forced to
-    # max if it was not already in the plan, because it is the one that must
-    # keep cooling.
-    result.dropped = list(offs)
-    result.off = []
-    result.on.setdefault(1, 255)
-    result.notes.append(
-        f"shared EC cooling level cannot hold {result.dropped} off while "
-        f"{sorted(result.on)} run; dropped the off request and kept cooling"
-    )
+    # Mixed: some fans want duty, some want off. Off is a manual override and
+    # is honoured per-fan (PWM 0 + manual enable) while on-fans keep bus duty.
+    #
+    # Exception: the CPU fan (fan1) must never be zeroed while another fan
+    # needs cooling — that would overheat the CPU. Coerce fan1 to max instead.
+    # This is the safety backstop that applies even when callers bypass the
+    # CLI's check_profile_safety; the intent layer (intent.save) also refuses
+    # a CPU-off map outright.
+    if 1 in offs and on:
+        result.on[1] = 255
+        result.off = [i for i in offs if i != 1]
+        result.dropped = [1]
+        result.notes.append(
+            "CPU fan off refused while another fan needs cooling; coerced to max"
+        )
+
+    # The shared register cannot hold one fan still while another turns, so a
+    # mixed posture is always flagged conflicted: the operator asked for
+    # something the bus cannot express exactly, and the off fans are held by
+    # per-fan PWM rather than the shared level.
+    result.conflicted = True
     return result
 
 
@@ -192,9 +214,12 @@ def apply_plan(hwmon_path: str, p: Plan) -> bool:
         for idx in p.off:
             _manual(hw, idx, True)
             ok = _pwm(hw, idx, 0) and ok
-            ok = set_level(idx, LEVEL_OFF) and ok
+        if p.off:
+            # Write level=0 once (shared register) — every fan stops.
+            ok = set_level(p.off[0], LEVEL_OFF) and ok
         return ok
 
+    # Write on fans first: manual enable + per-fan PWM duty.
     if p.on:
         for idx in sorted(p.on, key=lambda i: (i == 1, i)):
             _manual(hw, idx, True)
@@ -203,16 +228,20 @@ def apply_plan(hwmon_path: str, p: Plan) -> bool:
         # zeroed the CPU fan.
         strongest = max(p.on, key=lambda i: (p.on[i], i == 1))
         ok = set_level(strongest, p.level) and ok
-    elif p.autos and p.off:
+
+    # Write off fans last so the off state persists. Per-fan PWM 0 with
+    # manual enable keeps the fan off even though the bus level may be full
+    # for the on fans. Never write shared level=0 here — that would stop the
+    # on fans too (ISS-010, and the GPU-off override the operator asked for).
+    if p.off:
         for idx in p.off:
             _manual(hw, idx, True)
             ok = _pwm(hw, idx, 0) and ok
-            ok = set_level(idx, LEVEL_OFF) and ok
-        for idx in p.autos:
-            _manual(hw, idx, None)  # back to the BIOS
-    elif p.autos:
-        for idx in p.autos:
-            _manual(hw, idx, None)
+
+    # Return autos to BIOS control
+    for idx in p.autos:
+        _manual(hw, idx, None)
+
     return ok
 
 

@@ -4,7 +4,7 @@
   "description": "Dell/Alienware fan hold, thermal guard status, quick GPU off/on.",
   "icon": "sensors-fan-symbolic",
   "max-instances": 1,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "local",
   "last-edited": 1789962000
 }

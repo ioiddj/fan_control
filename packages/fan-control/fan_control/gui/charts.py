@@ -39,14 +39,28 @@ class TimeSeriesChart:
     def set_labels(self, labels: list[str]) -> None:
         self._series_labels = labels[: len(self._series)]
 
-    def add_point(self, series_idx: int, value: float, timestamp: float | None = None) -> None:
+    def add_point(self, series_idx: int, value: float, timestamp: float | None = None, *, redraw: bool = True) -> None:
         if series_idx >= len(self._series):
             return
         ts = timestamp or time.time()
         self._series[series_idx].append((ts, value))
-        self._auto_scale()
-        if self._widget is not None:
-            self._widget.queue_draw()
+        if redraw:
+            self._auto_scale()
+            if self._widget is not None:
+                self._widget.queue_draw()
+
+    def add_points(self, values: list[tuple[int, float]], timestamp: float | None = None) -> None:
+        ts = timestamp or time.time()
+        changed = False
+        for series_idx, value in values:
+            if series_idx >= len(self._series):
+                continue
+            self._series[series_idx].append((ts, value))
+            changed = True
+        if changed:
+            self._auto_scale()
+            if self._widget is not None:
+                self._widget.queue_draw()
 
     def clear(self) -> None:
         for s in self._series:
@@ -230,4 +244,4 @@ class TimeSeriesChart:
 
 
 # Needed for gradient fills
-import cairo  # noqa: E402
+import cairo  # noqa: E402  # type: ignore[import-not-found]

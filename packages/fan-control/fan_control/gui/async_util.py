@@ -15,7 +15,9 @@ def run_async(
     on_error: Callable[[BaseException], None] | None = None,
 ) -> None:
     """Execute ``work`` in a daemon thread; deliver results via ``GLib.idle_add``."""
-    from gi.repository import GLib
+    from fan_control.gui.runtime import ensure_gtk3
+
+    _Gtk, _Gdk, GLib, _Gio = ensure_gtk3()
 
     def worker() -> None:
         try:

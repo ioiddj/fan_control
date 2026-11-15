@@ -305,6 +305,27 @@ EOF
   log "RUN      wrote $AUTOSTART"
 }
 
+remove_legacy_desktop_entries() {
+  # Pre-unification builds installed separate Tray/Sliders menu entries.
+  # The unified app is "Fan Control" only.
+  for f in \
+    "$TARGET_HOME/.local/share/applications/fan-control-tray.desktop" \
+    "$TARGET_HOME/.local/share/applications/fan-control-slider.desktop" \
+    /usr/share/applications/fan-control-tray.desktop \
+    /usr/share/applications/fan-control-slider.desktop \
+    /usr/local/share/applications/fan-control-tray.desktop \
+    /usr/local/share/applications/fan-control-slider.desktop; do
+    [ -f "$f" ] || continue
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY-RUN  would remove legacy $f"
+    else
+      backup "$f"
+      rm -f "$f"
+      log "RUN      removed legacy $f"
+    fi
+  done
+}
+
 write_manifest() {
   if [ "$DRY_RUN" -eq 1 ]; then
     log "DRY-RUN  would record manifest $MANIFEST"
@@ -353,6 +374,7 @@ main() {
   install_daemon_source
   install_udev_and_sudoers
   install_autostart
+  remove_legacy_desktop_entries
   write_manifest
 
   if [ "$DRY_RUN" -eq 1 ]; then

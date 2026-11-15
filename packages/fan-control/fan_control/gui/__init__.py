@@ -1,11 +1,14 @@
-"""Native GTK3 + XApp GUI for Fan Control (Mint/Cinnamon).
+"""Native GTK3 GUI support for Fan Control.
 
-Requires system packages (not pip):
-  python3-gi gir1.2-gtk-3.0 gir1.2-xapp-1.0 python3-xapp
+Central GTK3 bootstrap and tray backend helpers live in ``gui.runtime`` and
+``gui.tray_icon``. The target baseline is GTK 3.x with Gdk/GLib/GIO via
+PyGObject; tray backends are XApp or AyatanaAppIndicator3 (no deprecated
+Gtk.StatusIcon).
 
-Editable GUI dev: recreate the venv with ``--system-site-packages`` so
-``import gi`` works, or run entry points with ``/usr/bin/python3`` and
-``PYTHONPATH=src``.
+Requires system packages (not pip), e.g.:
+  python3-gi gir1.2-gtk-3.0
+  gir1.2-xapp-1.0 python3-xapp  (optional, Cinnamon/Mint tray UX)
+  gir1.2-ayatanaappindicator3-0.1  (optional, StatusNotifier tray backend)
 """
 
 from __future__ import annotations
@@ -14,13 +17,13 @@ from typing import Any
 
 
 class GuiUnavailableError(RuntimeError):
-    """Raised when PyGObject / GTK / XApp cannot be loaded."""
+    """Raised when PyGObject / GTK bindings or a required backend are missing."""
 
 
 def require_gi() -> Any:
-    """Import and initialize ``gi``; raise :class:`GuiUnavailableError` if missing."""
+    """Import and return ``gi``."""
     try:
-        import gi
+        import gi  # type: ignore[import-not-found]
     except ImportError as exc:
         raise GuiUnavailableError(
             "PyGObject (gi) not available. Install python3-gi and use "
@@ -30,23 +33,21 @@ def require_gi() -> Any:
 
 
 def has_xapp() -> bool:
-    """Return True if XApp.StatusIcon can be imported."""
-    try:
-        gi = require_gi()
-        gi.require_version("XApp", "1.0")
-        from gi.repository import XApp  # noqa: F401
+    from fan_control.gui.runtime import has_xapp as _has_xapp
 
-        return True
-    except Exception:
-        return False
+    return _has_xapp()
+
+
+def has_ayatana_appindicator() -> bool:
+    from fan_control.gui.runtime import has_ayatana_appindicator as _has
+
+    return _has()
 
 
 def require_gtk() -> tuple[Any, Any]:
-    """Load Gtk 3.0; return ``(gi, Gtk)``."""
+    """Load Gtk 3.0; return ``(gi, Gtk)`` for compatibility."""
     gi = require_gi()
-    try:
-        gi.require_version("Gtk", "3.0")
-        from gi.repository import Gtk
-    except (ValueError, ImportError) as exc:
-        raise GuiUnavailableError("GTK 3 bindings missing. Install gir1.2-gtk-3.0.") from exc
+    from fan_control.gui.runtime import ensure_gtk3
+
+    Gtk, _Gdk, _GLib, _Gio = ensure_gtk3()
     return gi, Gtk

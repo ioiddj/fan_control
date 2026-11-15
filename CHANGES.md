@@ -663,3 +663,21 @@
   running on this machine and its unit is not installed by `install.sh`, so
   nothing about the running system changed.
 - **related:** ISS-012, ISS-012a
+
+## CHG-018 — GTK3 tray/runtime refactor, GUI/TUI fixes, thermal-guard service/status fixes, 0.1.1
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-15
+- **subject:** `feat(gui,tui,ctl): centralize GTK3 runtime/tray, fix profile/TUI jank and thermal status, bump 0.1.1`
+- **how:**
+  - `gui/runtime.py` + `gui/tray_icon.py`: centralized GTK3 bootstrap (Gtk/Gdk/GLib/GIO 3.0) and unified tray abstraction (XApp preferred on Cinnamon/Mint for left-click-open/right-click-menu UX, AyatanaAppIndicator3 fallback), removing deprecated Gtk.StatusIcon usage from the primary surface.
+  - `gui/surface.py`: migrated to runtime/tray abstraction; profiles moved to a dedicated notebook tab; footer Save/Close actions; manual/help opens via `Gtk.show_uri_on_window`; thermal status reads daemon state directly (`/tmp/thermal_guard_state.json`) and reports “not running”/unavailable clearly instead of “not reachable”.
+  - `gui/app.py`, `gui/__init__.py`, `gui/async_util.py`, `gui/css.py`, `gui/keys.py`, `gui/charts.py`, `gui/pages/dashboard.py`: migrated to centralized GTK/runtime patterns and unified tray where applicable; HelpOverlay API kept compatible.
+  - `app.py` (TUI): sticky action status so refresh no longer clobbers “loaded/saved” feedback; profile load paths persist intent and surface intent-save/refusal errors; safer fan/profile action intent handling.
+  - `ctl.py`: added `fanctl gui` (detached GUI launch) and `fanctl tui` commands.
+  - `intent.py`, `ec.py`, `hardware.py`, `sample.py`, `enforce.py`, `grind_detect.py`, `thermal_guard.py`: caching/lookup and polling-path optimizations (intent parse/layout/cooling/temp/nvidia/capture caches, batched chart updates, etc.) with freshness/revalidation guards.
+  - Desktop/start-menu consolidation: single `Fan Control` launcher (`assets/fan-control.desktop`, `scripts/fan-control` now launches GUI surface), `scripts/install.sh` removes legacy tray/sliders menu entries.
+  - Version bumped 0.1.0 → 0.1.1 across member packages and Cinnamon applet metadata.
+  - Installed system service fixed during rollout: `/etc/systemd/system/thermal-guard.service` replaced with shipped unit and enabled/started (active); package rebuilt/reinstalled.
+- **reverse:** revert this commit; reinstall previous package/service state; restore prior desktop entries and version strings.
+- **verify:** `python3 -m py_compile` on modified modules passed; `packages/fan-control/tests/test_intent.py test_ec.py` 37 passed; `packages/fan-control/tests -m "not gui"` 206 passed, 19 deselected; `packages/fan-control/tests -m gui` 19 passed, 206 deselected; `test_app.py` 14 passed in-session (later run showed pytest-twisted environment failures unrelated to logic changes). Rebuilt/reinstalled deb; installer health OK; `thermal-guard.service` active.
+- **side_effects:** `surface.py` and `app.py` remain parallel GUI surfaces (entry point still `surface:main`); Ayatana-only hosts have menu-centric tray UX vs XApp click semantics; GUI restore-clocks still uses `sudo -n` thermal_guard `--restore`; running GUI/TUI sessions must restart to pick up installed updates.

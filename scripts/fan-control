@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# fan-control — launch the Fan Control GUI (tray + control panel) from a source checkout.
+#
+# Used by scripts/launch.sh and desktop/start-menu launchers.
+# The TUI is `fan-control-tui` / `python -m fan_control.app`.
+set -euo pipefail
+
+# Resolve symlinks so this script works whether called directly or via a symlink
+# (e.g. ~/.local/bin/fan-control -> scripts/fan-control).
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Prefer the GUI venv (PyGObject/system-site-packages), fall back to system python3.
+for PY in "$REPO_ROOT/.venv-gui/bin/python" /usr/bin/python3 python3; do
+    if command -v "$PY" >/dev/null 2>&1; then
+        exec "$PY" -m fan_control.gui.surface "$@"
+    fi
+done
+
+echo "fan-control: no Python interpreter found" >&2
+exit 1

@@ -1,12 +1,12 @@
-#!/usr/bin/env xdg-open
 [Desktop Entry]
 Type=Application
 Name=Fan Control
-GenericName=Fan Control
-Comment=Dell/Alienware laptop fan control TUI
-Exec=scripts/launch.sh
+GenericName=Fan control
+Comment=Tray icon and control panel for Dell/Alienware fan control
+Exec=fan-control
+TryExec=fan-control
 Terminal=false
-Icon=utilities-terminal
+Icon=indicator-sensors-fan
 Categories=System;HardwareSettings;
-Keywords=fan;cooling;temperature;dell;alienware;
+Keywords=fan;cooling;tray;thermal;dell;alienware;
 StartupNotify=false

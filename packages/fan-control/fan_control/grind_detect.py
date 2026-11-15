@@ -21,6 +21,7 @@ Statistical refinement
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import math
@@ -42,7 +43,17 @@ FIELDS = [
     "pkg_c", "gpu_c",
     "rms", "crest", "band_1_2k", "band_2_4k",
     "spec_flat", "score", "pred",
+    "audio",
 ]
+
+#: Full-scale for S16_LE. A sample at the rail means the ADC clipped.
+S16_RAIL = 32767
+
+#: RMS at or above this fraction of full scale means the capture is saturated.
+CLIP_RMS_FRACTION = 0.98
+
+#: Explicit capture device. Overrides the search order.
+MIC_DEVICE_ENV = "FAN_MIC_DEVICE"
 
 
 def _read_int(p: Path) -> int | None:
@@ -52,7 +63,18 @@ def _read_int(p: Path) -> int | None:
         return None
 
 
+_GRIND_HWMON_CACHE: Path | None | bool = False
+_GRIND_TEMP_CACHE: tuple[tuple[str, ...], list[Path], Path | None, Path | None] | None = None
+_CAPTURE_DEVICES_CACHE: tuple[float, list[str]] | None = None
+
+
 def find_hwmon() -> Path | None:
+    global _GRIND_HWMON_CACHE
+    if _GRIND_HWMON_CACHE is not False:
+        cached = _GRIND_HWMON_CACHE  # type: ignore[assignment]
+        if cached is None or (isinstance(cached, Path) and cached.exists()):
+            return cached  # type: ignore[return-value]
+        _GRIND_HWMON_CACHE = False
     import glob
 
     for d in sorted(glob.glob(HWMON_GLOB)):
@@ -61,8 +83,41 @@ def find_hwmon() -> Path | None:
         except OSError:
             continue
         if "dell_smm" in name or "i8k" in name:
-            return Path(d)
+            _GRIND_HWMON_CACHE = Path(d)
+            return _GRIND_HWMON_CACHE  # type: ignore[return-value]
+    _GRIND_HWMON_CACHE = None
     return None
+
+
+def _grind_temp_paths() -> tuple[list[Path], Path | None, Path | None]:
+    global _GRIND_TEMP_CACHE
+    import glob
+    hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
+    if _GRIND_TEMP_CACHE is None or _GRIND_TEMP_CACHE[0] != hwmon_dirs:
+        coretemp_inputs: list[Path] = []
+        dell_cpu: Path | None = None
+        dell_gpu: Path | None = None
+        for d in hwmon_dirs:
+            base = Path(d)
+            try:
+                name = (base / "name").read_text().strip()
+            except OSError:
+                continue
+            if name == "coretemp":
+                coretemp_inputs.extend(sorted(base.glob("temp*_input")))
+            elif name == "dell_smm":
+                for lf in base.glob("temp*_label"):
+                    try:
+                        lab = lf.read_text().strip().lower()
+                    except OSError:
+                        continue
+                    inp = base / lf.name.replace("_label", "_input")
+                    if lab == "cpu":
+                        dell_cpu = inp
+                    elif lab == "gpu":
+                        dell_gpu = inp
+        _GRIND_TEMP_CACHE = (hwmon_dirs, coretemp_inputs, dell_cpu, dell_gpu)
+    return list(_GRIND_TEMP_CACHE[1]), _GRIND_TEMP_CACHE[2], _GRIND_TEMP_CACHE[3]
 
 
 def read_fan(hwmon: Path | None, idx: int) -> tuple[int, int]:
@@ -72,76 +127,199 @@ def read_fan(hwmon: Path | None, idx: int) -> tuple[int, int]:
 
 
 def read_temps() -> tuple[float | None, float | None]:
-    import glob
-
-    pkg = gpu = None
-    for d in glob.glob(HWMON_GLOB):
-        try:
-            name = (Path(d) / "name").read_text().strip()
-        except OSError:
+    coretemp_inputs, dell_cpu, dell_gpu = _grind_temp_paths()
+    pkg = None
+    for tf in coretemp_inputs:
+        v = _read_int(tf)
+        if v is None:
             continue
-        if name == "coretemp":
-            best = None
-            for tf in Path(d).glob("temp*_input"):
-                v = _read_int(tf)
-                if v is None:
-                    continue
-                c = v / 1000.0
-                if 0 < c < 150 and (best is None or c > best):
-                    best = c
-            pkg = best
-        elif name == "dell_smm":
-            for lf in Path(d).glob("temp*_label"):
-                try:
-                    lab = lf.read_text().strip().lower()
-                except OSError:
-                    continue
-                idx = lf.name[4:lf.name.index("_")]
-                v = _read_int(Path(d) / f"temp{idx}_input")
-                if v is None:
-                    continue
-                if lab == "gpu":
-                    gpu = v / 1000.0
-                elif lab == "cpu" and pkg is None:
-                    pkg = v / 1000.0
-    return pkg, gpu
+        c = v / 1000.0
+        if 0 < c < 150 and (pkg is None or c > pkg):
+            pkg = c
+    gpu = _read_int(dell_gpu) if dell_gpu is not None else None
+    gpu_c = None if gpu is None else gpu / 1000.0
+    if pkg is None and dell_cpu is not None:
+        v = _read_int(dell_cpu)
+        if v is not None:
+            pkg = v / 1000.0
+    return pkg, gpu_c
 
 
 # ── acoustic features (stdlib only; numpy optional for speed) ──────────────
 
 
-def capture_pcm(seconds: float = 0.5, rate: int = 16000) -> bytes | None:
-    """Capture mono S16_LE from default ALSA source via arecord (non-blocking-ish)."""
+@dataclass
+class Capture:
+    """The result of one microphone capture, including why it failed.
+
+    Why this is a dataclass and not ``bytes | None``
+    ------------------------------------------------
+    The old capture returned ``None`` for *every* failure, and the caller
+    turned that into a feature dict of zeros. So "the microphone did not
+    work" and "the room was silent" produced the same numbers -- and the
+    detector, which blends an acoustic score with an RPM score, then
+    reported a score that looked like it had been derived from audio when it
+    had been derived from nothing at all (ISS-006).
+
+    A capture now says which device it used, whether it clipped, and -- when
+    there is no audio -- why.
+    """
+
+    pcm: bytes | None = None
+    device: str = ""
+    error: str = ""
+    clipped: bool = False
+    peak: int = 0
+    rms: float = 0.0
+    samples: int = 0
+
+    @property
+    def ok(self) -> bool:
+        """True when there is audio, and it is not clipped."""
+        return self.pcm is not None and not self.clipped
+
+    @property
+    def status(self) -> str:
+        """One word for the dataset: ok, clipped, or the reason."""
+        if self.pcm is None:
+            return self.error or "no capture"
+        if self.clipped:
+            return "clipped"
+        return "ok"
+
+
+def list_capture_devices() -> list[str]:
+    """Hardware capture devices ALSA knows about, as ``hw:card,device``.
+
+    Parsed from ``arecord -l``. The search order matters: on this host ALSA's
+    ``default`` resolves to the internal analog mic, but a machine with a
+    USB headset or a webcam mic needs the device named explicitly.
+    """
+    global _CAPTURE_DEVICES_CACHE
+    now = time.monotonic()
+    if _CAPTURE_DEVICES_CACHE is not None and (now - _CAPTURE_DEVICES_CACHE[0]) < 30.0:
+        return list(_CAPTURE_DEVICES_CACHE[1])
+    try:
+        out = subprocess.run(
+            ["arecord", "-l"], capture_output=True, text=True, timeout=10, check=False
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        _CAPTURE_DEVICES_CACHE = (now, [])
+        return []
+    devices: list[str] = []
+    in_capture = False
+    for line in out.splitlines():
+        stripped = line.strip()
+        # The header is "**** List of CAPTURE Hardware Devices ****".
+        if "List of CAPTURE" in stripped:
+            in_capture = True
+            continue
+        if stripped.startswith("List of"):
+            in_capture = False
+            continue
+        if not in_capture or not stripped.startswith("card "):
+            continue
+        # "card 1: PCH [HDA Intel PCH], device 0: ALC289 Analog [ALC289 Analog]"
+        card = stripped.split(":", 1)[0].split()[-1]
+        if "device" not in stripped:
+            continue
+        device = stripped.split("device", 1)[1].split(":", 1)[0].strip()
+        devices.append(f"hw:{card},{device}")
+    _CAPTURE_DEVICES_CACHE = (now, list(devices))
+    return devices
+
+
+def _measure(pcm: bytes) -> tuple[int, float, bool]:
+    """(peak, rms, clipped) for a S16_LE buffer."""
+    n = len(pcm) // 2
+    if n == 0:
+        return 0, 0.0, False
+    samples = struct.unpack(f"<{n}h", pcm[: n * 2])
+    peak = max(abs(s) for s in samples)
+    rms = math.sqrt(sum(s * s for s in samples) / n)
+    clipped = peak >= S16_RAIL - 67 or rms >= CLIP_RMS_FRACTION * S16_RAIL
+    return peak, rms, clipped
+
+
+def capture(seconds: float = 0.5, rate: int = 16000, device: str | None = None) -> Capture:
+    """Capture mono S16_LE audio, and report honestly if it did not work.
+
+    The device search order is: the explicit ``device``, then
+    ``$FAN_MIC_DEVICE``, then ALSA's ``default``, then each hardware capture
+    device ``arecord -l`` lists. Each candidate is tried in turn, so a
+    machine whose default is broken still finds its mic.
+
+    A capture that clips is reported as clipped and is **not** usable: the
+    spectrum of a pinned signal says nothing about the fan in the room.
+    """
     import tempfile
 
-    with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as tmp:
-        path = tmp.name
-    try:
-        r = subprocess.run(
-            [
-                "arecord",
-                "-q",
-                "-f", "S16_LE",
-                "-r", str(rate),
-                "-c", "1",
-                "-d", str(max(1, int(seconds))),
-                "-t", "raw",
-                path,
-            ],
-            capture_output=True,
-            timeout=seconds + 3,
-        )
-        if r.returncode != 0:
-            return None
-        data = Path(path).read_bytes()
-        return data if data else None
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
+    candidates: list[str] = []
+    for candidate in (device, os.environ.get(MIC_DEVICE_ENV), "default"):
+        if candidate:
+            candidates.append(candidate)
+    candidates.extend(list_capture_devices())
+    # de-duplicate, keep order
+    seen: set[str] = set()
+    order = []
+    for c in candidates:
+        if c not in seen:
+            seen.add(c)
+            order.append(c)
+
+    if not order:
+        return Capture(error="no capture device found")
+
+    errors: list[str] = []
+    for candidate in order:
+        with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as tmp:
+            path = tmp.name
         try:
-            os.unlink(path)
-        except OSError:
-            pass
+            r = subprocess.run(
+                [
+                    "arecord", "-q", "-D", candidate,
+                    "-f", "S16_LE", "-r", str(rate), "-c", "1",
+                    "-d", str(max(1, int(seconds))), "-t", "raw", path,
+                ],
+                capture_output=True, text=True,
+                timeout=seconds + 5,
+            )
+            if r.returncode != 0:
+                detail = (r.stderr or "").strip().splitlines()
+                errors.append(
+                    f"{candidate}: {detail[-1] if detail else 'arecord failed'}"
+                )
+                continue
+            data = Path(path).read_bytes()
+            if not data:
+                errors.append(f"{candidate}: empty capture")
+                continue
+            peak, rms, clipped = _measure(data)
+            return Capture(
+                pcm=data,
+                device=candidate,
+                clipped=clipped,
+                peak=peak,
+                rms=round(rms, 3),
+                samples=len(data) // 2,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"{candidate}: {exc}")
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    return Capture(error="; ".join(errors)[:300] or "capture failed")
+
+
+def capture_pcm(seconds: float = 0.5, rate: int = 16000) -> bytes | None:
+    """Mono S16_LE PCM. The caller must reduce it to features immediately;
+    this buffer is never written to disk.
+
+    Kept for callers that only want the bytes. Use :func:`capture` when the
+    reason for a missing signal matters -- it does.
+    """
+    result = capture(seconds=seconds, rate=rate)
+    return result.pcm
 
 
 def _s16_samples(pcm: bytes) -> list[int]:
@@ -358,9 +536,9 @@ def run_monitor(
         rpm3, pwm3 = read_fan(hwmon, 3)
         rpm1, pwm1 = read_fan(hwmon, 1)
         pkg, gpu = read_temps()
-        pcm = capture_pcm(seconds=seconds)
-        feats = acoustic_features(pcm or b"") if pcm else {}
-        score, is_grind = thr.feed(rpm3, feats if pcm else None)
+        cap = capture(seconds=seconds)
+        feats = acoustic_features(cap.pcm) if cap.ok and cap.pcm is not None else {}
+        score, is_grind = thr.feed(rpm3, feats if cap.ok else None)
         pred = 1 if score >= thr.acoustic_threshold else 0
         row = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -371,14 +549,18 @@ def run_monitor(
             **feats,
             "score": score,
             "pred": pred,
+            # Why the acoustic columns are empty, when they are. A row of
+            # zeros with no reason is indistinguishable from a silent room.
+            "audio": cap.status,
         }
         if out_csv:
             write_row(out_csv, row)
-        snap = thr.snapshot() | {"label": label, "rpm3": rpm3, "pwm3": pwm3}
-        try:
+        snap = thr.snapshot() | {
+            "label": label, "rpm3": rpm3, "pwm3": pwm3,
+            "audio": cap.status, "audio_device": cap.device,
+        }
+        with contextlib.suppress(OSError):
             STATE_PATH.write_text(json.dumps(snap, indent=2))
-        except OSError:
-            pass
         if is_grind:
             print(f"GRIND score={score} rpm3={rpm3} feats={feats}", flush=True)
             if apply_offset:
@@ -416,7 +598,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--offset", action="store_true", help="apply fan floor on grind")
     p.add_argument("--refine", type=Path, default=None, help="CSV to refine thresholds")
     p.add_argument("--threshold", type=float, default=0.55)
+    p.add_argument("--device", default=None,
+                   help="ALSA capture device (default, hw:card,device); "
+                        f"also settable with ${MIC_DEVICE_ENV}")
+    p.add_argument("--list-devices", action="store_true",
+                   help="list the capture devices ALSA knows about and exit")
     args = p.parse_args(argv)
+
+    if args.list_devices:
+        devices = list_capture_devices()
+        print(json.dumps({"devices": devices}, indent=2))
+        return 0 if devices else 1
 
     if args.refine:
         result = refine(read_rows(args.refine))
@@ -428,14 +620,16 @@ def main(argv: list[str] | None = None) -> int:
         hwmon = find_hwmon()
         rpm3, pwm3 = read_fan(hwmon, 3)
         pkg, gpu = read_temps()
-        pcm = capture_pcm(seconds=args.seconds)
-        feats = acoustic_features(pcm or b"") if pcm else {}
-        score, grind = thr.feed(rpm3, feats if pcm else None)
+        cap = capture(seconds=args.seconds, device=args.device)
+        feats = acoustic_features(cap.pcm) if cap.ok and cap.pcm is not None else {}
+        score, grind = thr.feed(rpm3, feats if cap.ok else None)
         print(
             json.dumps(
                 {
                     "rpm3": rpm3, "pwm3": pwm3, "pkg_c": pkg, "gpu_c": gpu,
                     "features": feats, "score": score, "grind": grind,
+                    "audio": cap.status, "audio_device": cap.device,
+                    "audio_peak": cap.peak, "audio_rms": cap.rms,
                     "label": args.label,
                 }
             )

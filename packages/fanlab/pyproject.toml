@@ -1,6 +1,6 @@
 [project]
 name = "fanlab"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fan-control study stack: dataset loading, cleaning and bearing-defect features"
 requires-python = ">=3.11"
 # numpy<2 is not a preference. The system scipy 1.11.4 is compiled against
