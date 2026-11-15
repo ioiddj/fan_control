@@ -33,15 +33,15 @@ $PYTHON -m nuitka \
     --include-package-data=rich \
     --output-dir=dist \
     --output-filename=fan-control \
-    run_build.py
+    launch.py
 
 echo ""
 echo "╔══════════════════════════════════════╗"
 echo "║  Build complete!                     ║"
 echo "╚══════════════════════════════════════╝"
 echo ""
-echo "Binary: dist/run_build.dist/fan-control"
-echo "Size:   $(du -sh dist/run_build.dist/ | cut -f1)"
+echo "Binary: dist/launch.dist/fan-control"
+echo "Size:   $(du -sh dist/launch.dist/ | cut -f1)"
 echo ""
-echo "Run with: ./dist/run_build.dist/fan-control"
-echo "Or install the whole folder: cp -r dist/run_build.dist/ /opt/fan-control/"
+echo "Run with: ./dist/launch.dist/fan-control"
+echo "Or install the whole folder: cp -r dist/launch.dist/ /opt/fan-control/"

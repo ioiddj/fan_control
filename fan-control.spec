@@ -71,7 +71,7 @@ datas += [('packages/fan-control/fan_control/ui/styles.tcss', 'fan_control/ui')]
 
 # ── Analysis ──
 a = Analysis(
-    ['run_build.py'],
+    ['launch.py'],
     pathex=[],
     binaries=[],
     datas=datas,
