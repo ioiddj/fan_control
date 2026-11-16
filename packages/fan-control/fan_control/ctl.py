@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional, cast
 
 from . import config, hardware, intent
 from . import __version__
+from . import debug as fc_debug
 
 PROGRAM = "fanctl"
 # Single source of truth: the package manifest. The version used to be
@@ -1255,6 +1256,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version",
                         version=f"{PROGRAM} {VERSION}")
+    parser.add_argument("--debug", action="store_true",
+                        help="enable verbose debug output on stderr")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     p = _sub(sub, "triage", "one-shot emergency health check",
@@ -1455,6 +1458,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         argv_list = visual_aliases[argv_list[0]].split() + argv_list[1:]
     parser = build_parser()
     args = parser.parse_args(argv_list)
+    if getattr(args, "debug", False):
+        fc_debug.enable()
+        fc_debug.debug("fanctl command={cmd} argv={argv}", cmd=getattr(args, "command", None), argv=argv_list)
     if not getattr(args, "command", None):
         parser.print_help(sys.stderr)
         return EX_USAGE
