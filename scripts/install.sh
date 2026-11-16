@@ -296,7 +296,7 @@ Name=Fan Control
 GenericName=Fan tray and control panel
 Comment=Tray icon for fan speed, profiles and thermal guard. Click for the control panel.
 Exec=env PYTHONPATH=$PKG_DIR /usr/bin/python3 -m fan_control.gui.surface
-Icon=indicator-sensors-fan
+Icon=fan-control
 Categories=System;HardwareSettings;
 Keywords=fan;cooling;tray;thermal;dell;alienware;
 StartupNotify=false
