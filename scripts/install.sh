@@ -305,6 +305,46 @@ EOF
   log "RUN      wrote $AUTOSTART"
 }
 
+install_icon() {
+  # Install the app icon into the controlling user's hicolor theme so
+  # desktop launchers and tray icon-name lookups resolve the current asset.
+  local src="$PKG_DIR/assets/icons/fan-control.svg"
+  [ -f "$src" ] || { warn "icon source missing: $src"; return 0; }
+
+  for dir in \
+    "$TARGET_HOME/.local/share/icons/hicolor/scalable/apps" \
+    "$TARGET_HOME/.local/share/icons/hicolor/scalable/status"; do
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY-RUN  would install icon to $dir/fan-control.svg"
+    else
+      run install -d -m 0755 -o "$CONTROLLING_USER" -g "$CONTROLLING_USER" "$dir"
+      install -m 0644 -o "$CONTROLLING_USER" -g "$CONTROLLING_USER" "$src" "$dir/fan-control.svg"
+      log "RUN      installed icon $dir/fan-control.svg"
+    fi
+  done
+
+  # Keep the user menu launcher icon name in sync if it exists.
+  local menu="$TARGET_HOME/.local/share/applications/fan-control.desktop"
+  if [ -f "$menu" ]; then
+    backup "$menu"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY-RUN  would ensure Icon=fan-control in $menu"
+    else
+      sed -i 's/^Icon=.*/Icon=fan-control/' "$menu" || true
+      log "RUN      updated icon in $menu"
+    fi
+  fi
+
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY-RUN  would refresh icon cache for $TARGET_HOME/.local/share/icons/hicolor"
+    else
+      gtk-update-icon-cache -f -t "$TARGET_HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+      log "RUN      refreshed hicolor icon cache"
+    fi
+  fi
+}
+
 remove_legacy_desktop_entries() {
   # Pre-unification builds installed separate Tray/Sliders menu entries.
   # The unified app is "Fan Control" only.
@@ -374,6 +414,7 @@ main() {
   install_daemon_source
   install_udev_and_sudoers
   install_autostart
+  install_icon
   remove_legacy_desktop_entries
   write_manifest
 
