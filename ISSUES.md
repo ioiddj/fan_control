@@ -795,3 +795,23 @@ work can close the loop.
 4. Replace the GPU fan. No software change fixes a worn sleeve bearing;
    `HARDWARE_NOTES.md` is explicit that a grinding fan contributes no cooling.
    ISS-011 already orders the enforcer merge behind this.
+
+---
+
+## ISS-014 — Thermal tab needs a clearer view of throttling and processor-related controls
+
+- **status:** `open` · **severity:** `medium` · **date:** 2026-11-15
+- **tags:** gui, thermal, ux, throttling, cpu
+
+**What.** The Thermal tab/view in the GTK surface does not present thermal
+throttling state and processor-related options clearly enough for quick
+assessment and control. Operators need a better at-a-glance view of whether the
+system is throttling (and why/at what level) alongside the relevant CPU/thermal
+controls and status in that tab.
+
+**Potential fix.** Redesign the Thermal tab to surface throttling indicators and
+processor-related controls/status more explicitly (e.g. current throttle/guard
+level, recent throttle events or cause signals where available, CPU
+performance/turbo/power-related controls and their effective state), with clear
+labels and grouping so the thermal/throttling posture is readable without
+cross-referencing other tabs or raw logs.
