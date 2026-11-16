@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <g fill="#2f3436">
+  <g fill="#ffffff">
     <circle cx="32" cy="32" r="5"/>
     <path d="M32 11c4.8 5.2 5.2 11.4 0 16.8c-5.2-5.4-4.8-11.6 0-16.8z"/>
     <path d="M32 11c4.8 5.2 5.2 11.4 0 16.8c-5.2-5.4-4.8-11.6 0-16.8z" transform="rotate(90 32 32)"/>
