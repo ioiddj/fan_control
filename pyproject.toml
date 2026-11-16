@@ -35,3 +35,32 @@ addopts = "-p no:xonsh"
 markers = [
   "gui: needs a private Xvfb display; never touches the live session",
 ]
+
+
+[tool.black]
+line-length = 110
+target-version = ["py311"]
+extend-exclude = '''
+(
+  /(
+      \.git
+    | \.venv.*
+    | build
+    | dist
+    | __pycache__
+  )/
+)
+'''
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = false
+check_untyped_defs = false
+exclude = [
+  '^\.venv.*',
+  '^build/',
+  '^dist/',
+]
