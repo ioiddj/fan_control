@@ -4,5 +4,5 @@
   "description": "Shows when sensor collection is running, its tier, and its sources. Safety indicator for the 'full' tier, which can activate the camera.",
   "icon": "collect-symbolic",
   "applet-icon": "collect-symbolic",
-  "version": "0.1.1"
+  "version": "0.1.2"
 }

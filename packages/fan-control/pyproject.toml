@@ -1,6 +1,6 @@
 [project]
 name = "fan-control"
-version = "0.1.1"
+version = "0.1.2"
 description = "Dell/Alienware fan control — TUI + GTK GUI + headless CLI"
 readme = "README.md"
 requires-python = ">=3.11"

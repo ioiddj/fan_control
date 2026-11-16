@@ -681,3 +681,16 @@
 - **reverse:** revert this commit; reinstall previous package/service state; restore prior desktop entries and version strings.
 - **verify:** `python3 -m py_compile` on modified modules passed; `packages/fan-control/tests/test_intent.py test_ec.py` 37 passed; `packages/fan-control/tests -m "not gui"` 206 passed, 19 deselected; `packages/fan-control/tests -m gui` 19 passed, 206 deselected; `test_app.py` 14 passed in-session (later run showed pytest-twisted environment failures unrelated to logic changes). Rebuilt/reinstalled deb; installer health OK; `thermal-guard.service` active.
 - **side_effects:** `surface.py` and `app.py` remain parallel GUI surfaces (entry point still `surface:main`); Ayatana-only hosts have menu-centric tray UX vs XApp click semantics; GUI restore-clocks still uses `sudo -n` thermal_guard `--restore`; running GUI/TUI sessions must restart to pick up installed updates.
+
+## CHG-019 — 0.1.2: perf/QoL follow-ups and minimal app icon
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-15
+- **subject:** `chore: bump 0.1.2, optimize hot paths, add dev tooling/debug, refresh app icon`
+- **how:**
+  - Follow-up perf/QoL commits on top of 0.1.1: trimmed redundant collector/thermal/GUI sensor work, cached nvidia-smi in collector, added in-place sensor row updates, and improved dev ergonomics.
+  - Added `.editorconfig`, `Makefile`, `scripts/dev-setup.sh`, `CONTRIBUTING.md`, root black/mypy tool config, `fan_control.debug`, and `fanctl --debug`.
+  - Replaced the app icon with a minimal flat fan SVG and aligned desktop/install icon naming to `fan-control`.
+  - Bumped workspace/package/applet metadata versions 0.1.1 → 0.1.2 and rebuilt/repacked/reinstalled the Debian package.
+- **reverse:** revert this commit and reinstall the previous package/version.
+- **verify:** `python3 -m py_compile` on modified modules; targeted tests (`test_intent.py`, `test_ec.py`, 37 passed) after perf edits; `scripts/build-deb.sh` produced `dist/fan-control_0.1.2_all.deb`; reinstall via `dpkg -i` completed (installer postinst/health as reported).
+- **side_effects:** running GUI/TUI sessions must restart to pick up installed changes; custom icon visibility depends on icon-theme installation/lookup in the target environment.

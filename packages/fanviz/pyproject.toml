@@ -1,6 +1,6 @@
 [project]
 name = "fanviz"
-version = "0.1.1"
+version = "0.1.2"
 description = "Standalone fan visualization component library — GTK3/Cairo"
 requires-python = ">=3.11"
 # No runtime dependency: the widget draws onto a Cairo context handed to it,
