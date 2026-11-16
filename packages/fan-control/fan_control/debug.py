@@ -12,7 +12,11 @@ import time
 from typing import Any
 
 _ENABLED = os.environ.get("FAN_CONTROL_DEBUG", "").strip().lower() in {
-    "1", "true", "yes", "on", "debug",
+    "1",
+    "true",
+    "yes",
+    "on",
+    "debug",
 }
 
 
