@@ -160,30 +160,32 @@ def resolve_intents(
     return p.on, p.off, p.autos
 
 
-#: Last scoped intent signature actually written to hardware, per execution
-#: context. The planner runs every INTERVAL seconds; writing the same ECC
-#: state every pass is pure churn (~57,600 identical writes/day). Only write
-#: on change — the EC holds the last written duty until another plan arrives.
-#: ContextVar (not a plain global) scopes this per thread/context so the
-#: daemon loop and the GTK GUI callbacks never suppress each other's writes.
+#: Last scoped intent signature written to hardware, per execution context.
+#: This is recorded, not used to skip writes: the Dell EC periodically reverts
+#: fans to automatic mode, so the daemon must re-apply every INTERVAL seconds
+#: even when the intent is unchanged (see the module docstring and
+#: HARDWARE_NOTES.md). Skipping identical passes silently loses the hold — a
+#: fanctl hold only observes, it does not reapply. ContextVar (not a plain
+#: global) keeps this per thread/context so the daemon loop and GTK GUI
+#: callbacks never share state.
 _LAST_APPLIED: contextvars.ContextVar[tuple[tuple[int, int], ...] | None] = (
     contextvars.ContextVar("fan_control_enforcer_last_applied", default=None)
 )
 
 
 def apply_once(hwmon: Path, fans: list[int], desired: dict[int, int]) -> bool:
-    """Apply the desired state once (no-op if identical to the last write).
+    """Re-apply the desired state once, every pass.
 
     The write sequence lives in :func:`fan_control.ec.apply_plan`; this only
     scopes the intent to the fans this machine actually has and applies it.
-    Returns True when a hardware write happened.
+    There is deliberately no "unchanged intent" short-circuit: the repetition
+    is what defeats the EC's periodic revert to auto. Returns True when a
+    hardware write happened.
     """
     scoped = {idx: desired[idx] for idx in fans if idx in desired}
     if not scoped:
         return False
     signature = tuple(sorted(scoped.items()))
-    if signature == _LAST_APPLIED.get():
-        return False
     ec.apply_plan(str(hwmon), ec.plan(scoped))
     _LAST_APPLIED.set(signature)
     return True

@@ -144,6 +144,33 @@ def test_daemon_and_control_surface_agree_on_all_off(ec_bus) -> None:
     assert ec_bus.level == surface_level == 0
 
 
+def test_daemon_rewrites_after_an_ec_revert_on_unchanged_intent(ec_bus) -> None:
+    """Every pass must re-apply, even when the intent has not changed.
+
+    The Dell EC periodically reverts fans to auto (HARDWARE_NOTES.md:48). The
+    daemon's repetition is the only active defence — `fanctl hold` merely
+    samples. A prior `_LAST_APPLIED` early return silently lost the hold when
+    the EC reverted between passes; this test pins the corrected behaviour.
+    """
+    intent_map = {1: 255, 3: 0}
+    enforce.apply_once(ec_bus.hwmon, [1, 3], intent_map)
+    assert ec_bus.level != 0
+
+    # Simulate the EC reverting the shared level and PWM registers to auto.
+    (ec_bus.cooling / "cur_state").write_text("0\n")
+    for idx in (1, 3):
+        (ec_bus.hwmon / f"pwm{idx}_enable").write_text("2\n")
+        (ec_bus.hwmon / f"pwm{idx}").write_text("0\n")
+    ec_bus.writes.clear()
+
+    # Same intent, next tick: the daemon must re-apply regardless of dedupe.
+    wrote = enforce.apply_once(ec_bus.hwmon, [1, 3], intent_map)
+    assert wrote is True
+    assert ec_bus.level != 0, "the EC revert was not corrected"
+    assert any(name.startswith("pwm") for name, _ in ec_bus.writes)
+    assert any(name == "cur_state" for name, _ in ec_bus.writes)
+
+
 # ── the daemon's own planner ───────────────────────────────────────────────
 
 def test_resolve_reports_the_conflict(capsys: pytest.CaptureFixture[str]) -> None:
