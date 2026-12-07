@@ -126,3 +126,24 @@ def meter_fill(
     if rpm > 0 and filled == 0:
         return 1
     return max(0, min(segments, filled))
+
+
+def format_tray_temperature(
+    temp_c: float | None,
+    *,
+    show: bool = True,
+    unit: str = "c",
+) -> str:
+    """Format temperature for tray/panel icon label.
+
+    Returns "" when hidden, "--°C/--°F" when unavailable, otherwise a rounded
+    value with unit suffix. Used by GTK tray surfaces; keep this as the SSOT.
+    """
+    if not show:
+        return ""
+    unit_key = unit.strip().lower()
+    suffix = "°F" if unit_key == "f" else "°C"
+    if temp_c is None:
+        return f"--{suffix}"
+    value = (temp_c * 9.0 / 5.0 + 32.0) if unit_key == "f" else temp_c
+    return f"{value:.0f}{suffix}"

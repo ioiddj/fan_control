@@ -39,7 +39,10 @@ class TimeSeriesChart:
     def set_labels(self, labels: list[str]) -> None:
         self._series_labels = labels[: len(self._series)]
 
-    def add_point(self, series_idx: int, value: float, timestamp: float | None = None, *, redraw: bool = True) -> None:
+    def add_point(
+        self, series_idx: int, value: float, timestamp: float | None = None,
+        *, redraw: bool = True,
+    ) -> None:
         if series_idx >= len(self._series):
             return
         ts = timestamp or time.time()
@@ -57,10 +60,20 @@ class TimeSeriesChart:
                 continue
             self._series[series_idx].append((ts, value))
             changed = True
-        if changed:
-            self._auto_scale()
-            if self._widget is not None:
-                self._widget.queue_draw()
+        if not changed or self._widget is None:
+            return
+        last_values = tuple(v for _, v in values)
+        last_draw = getattr(self, "_last_draw_state", None)
+        now_mono = time.monotonic()
+        if last_draw is not None:
+            prev_values, prev_ts = last_draw
+            # Redraw when values change, or periodically to advance the time axis.
+            if prev_values == last_values and (now_mono - prev_ts) < 4.0:
+                self._auto_scale()
+                return
+        self._last_draw_state = (last_values, now_mono)
+        self._auto_scale()
+        self._widget.queue_draw()
 
     def clear(self) -> None:
         for s in self._series:

@@ -13,12 +13,10 @@ nuitka-crash-report.xml
 # Per-session logs from the thermal guard: they grow without bound and
 # record the absolute host path of the machine that produced them.
 guard_*.log
-
 # Project-tracking tool state: append-only JSONL event logs. Generated
 # data rather than source, unbounded growth, and each record embeds the
 # absolute host path of the machine that produced it.
 .projectcenter/
-
 # Collector output. The collected datasets are tracked — they are the study's
 # evidence and the notebook needs them. The per-tick logs are not: they grow
 # without bound and each record embeds the absolute host path.
@@ -26,3 +24,8 @@ data/collect-logs/
 # A run started from inside a member directory would write its dataset there
 # rather than at the repository root.
 packages/*/data/
+
+# Local virtualenvs (self-contained copies since the 2026-11-20 git migration).
+.venv
+.venv-gui
+.venv-sci

@@ -23,7 +23,7 @@
   "show_icon": {
     "type": "switch",
     "default": true,
-    "description": "Show panel icon"
+    "description": "Show temperature label on panel"
   },
   "refresh_secs": {
     "type": "spinbutton",

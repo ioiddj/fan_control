@@ -3,7 +3,7 @@
 **Format version:** `changes/v1`  
 **Scope:** `project` only — host changes go to `~/CHANGES.md`.  
 **Machine parse:** `node --experimental-strip-types ~/.config/opencode/scripts/md-logs.ts changes` (host tool; project entries are not auto-audited with host).  
-**VCS:** fossil `fan_control.fossil` — commit path-limited after green gates.
+**VCS:** Git on `master` — commit after green gates. Fossil (`fan_control.fossil`) is preserved rollback-only; do not commit to it. See CHG-025 for the migration.
 
 | Field | Values |
 |-------|--------|
@@ -777,3 +777,147 @@
 - **reverse:** restore the `if signature == _LAST_APPLIED.get(): return False` branch and its old comment in `apply_once`; remove the new test and this entry.
 - **verify:** `pytest packages/fan-control/tests/test_ec.py -q` → 21 pass. Mutation-style proof: with the old dedupe restored in-process, the simulated EC-revert pass would be skipped (`True`); the new code performs 5 hardware writes and restores the posture. `./scripts/check.sh --quick` all 7 gates green. `scripts/check_ec_path.py` still reports the single EC write path.
 - **side_effects:** the enforcer now performs ~57,600 more identical sysfs write-sets/day (one per 1.5s pass) — deliberate: it is the only active defence against the EC reverting fans to auto (`fanctl hold` only samples). Writes remain idempotent and ordered through the single `ec.apply_plan` path, so no change to the shared-register safety rules (ISS-010). No timer cadence changed.
+
+## CHG-025 — fossil→git migration; Git is primary, fossil preserved rollback-only
+
+- **scope:** `project` + `host` · **status:** `applied` · **kind:** `policy` · **date:** 2026-11-20
+- **subject:** `chore(vcs): migrate fossil history to git; document rollback + venv caveat`
+- **how:**
+  - Backed up before touching anything: `/home/user/fan-control-backup-20261120T074413Z.tar.gz` (source tree incl. both VCS markers, SHA-256 `ae12e283…bad33f`) and `/home/user/fan-control-git-history-20261120.bundle` (`git bundle verify`: complete history, 6 refs). A fresh post-migration tarball followed: `/home/user/fan-control-postmigration-20261120T075030Z.tar.gz` (SHA-256 `a06617c0…ef15ec`), whose fossil file hash-matches the live one.
+  - Ran `/mnt/data/workspace/fossil2git/fossil2git.py` on a **copy** — the tool refuses an in-place migration when `.git` exists, and deleting `.git` would have destroyed history. Result: 77 fossil check-ins → 77 git commits, all 182 fossil-tracked files present in git (196 total), plus a rescue commit for 40 uncommitted entries. `fossil-migration-kit verify` (with an explicit `--fossil2git` path, since its default is stale) passed the set-difference gate.
+  - Swapped the migrated copy into place; renamed the original to `/mnt/data/workspace/fan-control-pre-migration` (unchanged: fossil head `61d9f2eba3`, git head `537f87f`). Imported the old git history as preserved branches `pre-fossil-migration/master` (`537f87f`), `pre-fossil-migration/forgejo-main` (`d1c09c7`) and `pre-fossil-migration/backup/pre-merge` (`a0db89e`).
+  - `fan_control.fossil` and `.fslckout` remain in the checkout as **rollback-only**; docs and this log now say git/`master` is primary and warn against committing to fossil.
+  - Venv caveat: immediately after the swap the three venvs were symlinks into `fan-control-pre-migration/`. They were materialized as real, self-contained directories (`cp -a` from the preserved originals, then the symlinks removed). The `.gitignore` entries that ignored those symlinks are kept harmlessly.
+  - Updated `README.md` and `CONTRIBUTING.md` (git workflow, fossil rollback-only, venv caveat); this log header now names git as primary; `scripts/git-mirror.sh` and its test are legacy rollback helpers, not the normal workflow.
+- **reverse:** swap `fan-control` and `fan-control-pre-migration` back (both are intact), or extract the pre-migration tarball; the git bundle restores the old history.
+- **verify:** independent audit confirmed 78 commits on `master` at `eaad15b`, clean tree, all three preserved refs resolve, all 182 fossil-tracked files in git (14 extra files are legitimate git-only additions), bundle verifies, pre-migration dir intact, git identity is `opencode` (not `fossil2git`). `./scripts/check.sh --quick` green after materializing the venvs (333 headless + 20 GUI + 20 analysis, flake8, imports, one-EC-path).
+- **side_effects:** git is now the single commit target; `fossil commit` is obsolete for this checkout. The `.venv*` directories are real copies (~700 MB total) rather than symlinks, so they no longer depend on `fan-control-pre-migration/`. A post-migration fossil DB read can change its mtime/hash via SQLite metadata churn without changing the check-in history (`61d9f2eba3` is unchanged) — the post-migration tarball was taken when the hash matched exactly.
+- **follow-up (both audit risks resolved):** (1) `scripts/run_notebook.py` gained `--no-write`, and `scripts/check.sh` now passes it, so the notebook gate no longer dirties `fan_study.ipynb`; `tests/test_run_notebook.py` pins the flag, the default write-back, and the gate wiring. (2) The sibling `fossil-migration-kit` had a stale default engine path (`/home/user/projects/fossil2git/...`) that made `migrate` fail unless `--fossil2git` was passed; its default now points at `/mnt/data/workspace/fossil2git/fossil2git.py` and an end-to-end `migrate` with no explicit flag passes with `failures: 0`.
+
+## CHG-026 — installer adds a start-menu entry and Desktop shortcut
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-20
+- **subject:** `feat(install): install GUI launcher, start-menu entry and Desktop shortcut`
+- **how:**
+  - `packages/fan-control/assets/fan-control.desktop`: `Exec`/`TryExec` now use the absolute `/usr/local/bin/fan-control` so a double-clicked launcher works even when the GUI session's PATH lacks `/usr/local/bin`.
+  - `scripts/install.sh`: added `GUI_LINK`, `MENU_ENTRY` and `DESKTOP_SHORTCUT`; new `install_launchers()` symlinks `scripts/fan-control` to `/usr/local/bin/fan-control`, then installs the one `.desktop` asset to both `~/.local/share/applications/` (start menu) and `~/Desktop/` (executable shortcut), backing up any prior file and honouring `--dry-run`. Refreshes the applications menu database when available. Removed the old passive "fix Icon if the menu entry already exists" logic — the entry is now installed from the asset, so it cannot drift.
+  - `scripts/uninstall.sh`: removes all three new artifacts.
+  - `health` checks the launcher, menu entry and Desktop shortcut; the install manifest records their paths.
+  - `tests/test_install_contract.py`: four new tests pin the absolute Exec, the three install destinations from one source asset, the uninstall reversal, and the health/manifest wiring.
+  - `README.md`: documents the two shortcuts and how they are removed.
+- **reverse:** revert these five files; the entries are removed by the updated uninstaller.
+- **verify:** `pytest tests/test_install_contract.py` → 12 pass (2 host-dependent skips). `bash -n` on both scripts clean; `shellcheck -S warning` clean; `desktop-file-validate` passes. `./scripts/check.sh --quick` all 7 gates green. A real root dry-run was not possible on this host (`sudo` needs a password), so the dry-run paths are covered by the contract tests and static checks rather than an end-to-run install.
+- **side_effects:** installing now creates a symlink in `/usr/local/bin` and two user-owned `.desktop` files; uninstalling removes them. No system service, intent file or hardware behaviour changed. The Desktop entry appears only if a `~/Desktop` directory exists (it is created if absent).
+
+## CHG-027 — parallel swarm perf pass over all four member projects
+
+- **scope:** `project` · **status:** `applied` · **kind:** `package` · **date:** 2026-11-20
+- **subject:** `perf: hoist fanlab median, dedupe camera probe, cut duplicate sysfs reads and applet widget churn`
+- **how:** Four independent read-only audit agents ran in parallel (core, GUI surfaces, fanviz+fanlab, data-collect), each asked for measured evidence and a KEEP / SAFE-WIN / RISKY verdict. Only the four measured SAFE-WINs were applied; everything else was explicitly KEEP (load-bearing reassertion, already-cached paths, or sub-microsecond savings not worth the risk). Changes:
+  - `packages/fanlab/fanlab.py`: `band_peak_ratio` takes an optional precomputed `floor`; `defect_feature_frame` computes `np.median(spec)` once per spectrum instead of 8× (median was 67% of frame time). Local measurement: 4-band sample 47.5 ms → 8.1 ms (5.84×); agent's 400-row frame 395 ms → 109 ms (3.63×); output numerically identical. Test added.
+  - `packages/data-collect/data_collect/readers.py`: `read_all` computes `camera_probe()` once per tick and derives both `camera_present` and `ambient_lux` from it (FULL tier) — removes one ffmpeg spawn and one camera open per tick (~76 ms). Test added.
+  - `packages/fan-control/fan_control/clock_surfaces.py`: compute `owner_for_clock()` once per `read_surfaces()` instead of twice — removes two redundant sysfs reads per uncached sample.
+  - `packages/fan-control/assets/cinnamon/fan-control@local/applet.js`: cache each row's last `segments` and rebuild the 5 meter widgets only when the count changes — removes ~10 widget destroys/creates and ~200 CSS recomputes/min in the Cinnamon shell.
+- **reverse:** revert these four source files and remove the two new tests; all changes are additive/behavior-preserving.
+- **verify:** `pytest packages/fanlab/tests` 21 pass, `pytest packages/data-collect/tests` 52 pass, `pytest packages/fan-control/tests/test_clock_surfaces.py` 14 pass; `./scripts/check.sh --quick` all 7 gates green. Numeric equivalence of the fanlab change asserted by `test_band_peak_ratio_cached_floor_matches_default`.
+- **side_effects:** no behavioural changes. The applet meter now updates only on a segment-count change rather than every 3s, which is the same visible result. Camera columns still come from one consistent probe. No EC write path, thermal reassertion, timer cadence or consent semantics touched. Agents found no unbounded caches/lists in production code and confirmed all load-bearing repetition (enforcer 1.5s, thermal guard 2s) is intact.
+- **not changed (agent KEEP/RISKY, recorded so it is not re-litigated):** `hardware.discover` glob (~0.15ms), `get_cpu_state` (~0.5ms), throttle-counter glob (~0.1ms), `panel_state` subprocess (architectural), chart redraws (throttled to ≤1/4s), `grind_detect` Goertzel (numpy would alter study features), blade-path geometry (visual risk): none has a favorable CPU/risk ratio.
+- **benchmark (parent `77de503` vs head `778b72b`, isolated git worktrees, cleaned up afterwards):** table —
+  | Path | Parent | Head | Ratio | Regression? |
+  |---|---|---|---|---|
+  | fanlab 400-row × 4001-bin frame (10 warm runs) | median 0.252 s | median 0.084 s | 3.0× faster | No — outputs identical (max abs diff 0.0, allclose True) |
+  | data-collect FULL tick, `camera_probe` calls/tick | 2 | 1 | 2× fewer | No — both columns identical |
+  | clock `read_surfaces(force=True)` sysfs reads (guard inactive) | 11 | 9 | 2 fewer | No — 11 surfaces both; 20-sample median 7.9 ms → 6.6 ms |
+  | Cinnamon meter widgets rebuilt per 3 s tick (static count) | 10 | 0 when segments unchanged | — | No — only the rebuild condition changed |
+- **benchmark evidence quality:** fanlab timings had high cold-run variance; the quoted medians are warm (one warmup + 10 runs) and stable. data-collect wall time used a fake probe (~0.2 ms/100 ticks in both) so the real saving is the removed ffmpeg spawn (~76 ms/tick), evidenced by the 2→1 call count. Clock reads: an initial run with the thermal guard stubbed `active` masked the difference (7 vs 7) because `owner_for_clock` short-circuits; the valid comparison stubs the guard `inactive` and exercises the hoisted path (11→9). GUI meter figures are a static code count, not a GJS wall-time measurement — no Cinnamon/GJS harness is available here. **Conclusion: no regressions on any of the four optimized paths; the intended speedups are measured, not assumed.**
+
+## CHG-028 — headless CLI available globally as `fan`, `fanctl` and `fan-control`
+
+- **scope:** `project` + `host` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-20
+- **subject:** `feat(cli): expose fanctl as fan and fan-control; GUI renamed fan-control-gui`
+- **how:**
+  - `scripts/install.sh`: `install_cli()` now symlinks `/usr/local/bin/fanctl`, `/usr/local/bin/fan` and `/usr/local/bin/fan-control` to `scripts/fanctl`. The GUI launcher moves to `GUI_LINK=/usr/local/bin/fan-control-gui` so a CLI alias never shadows the tray launcher. `require_sources`, health checks and the install manifest were updated; `scripts/uninstall.sh` removes all five links.
+  - `packages/fan-control/assets/fan-control.desktop`: `Exec`/`TryExec` now point at `/usr/local/bin/fan-control-gui`.
+  - `fan_control/ctl.py`: `cmd_gui` resolves `shutil.which("fan-control-gui")`, not `"fan-control"` (which would now launch the CLI).
+  - Cinnamon applet: "Open Fan Control GUI" spawns `/usr/local/bin/fan-control-gui` with a legacy user-local fallback.
+  - Docs: `README.md`, `INSTALL.md` and the offline manual use the new names.
+  - Tests: contract tests pin the three CLI links, the GUI name, the desktop Exec, and the uninstaller/health/manifest wiring; `test_ctl.py` pins `cmd_gui` using `fan-control-gui`.
+- **reverse:** revert these files; the installer/uninstaller handle the links on a normal install cycle.
+- **verify:** `pytest tests/test_install_contract.py packages/fan-control/tests/test_ctl.py` → 49 pass (2 host-dependent skips); `./scripts/check.sh --quick` all 7 gates green. On this host `/usr/local/bin` is root-owned and no passwordless sudo is available, so the system links could not be created here; equivalent user-local links in `~/.local/bin` were smoke-tested: `fan triage` → HEALTHY, `fan-control status --json` → valid JSON.
+- **side_effects:** `fan-control` now runs the headless CLI, not the GUI — anyone invoking the old GUI command must use `fan-control-gui` (documented in README/INSTALL/manual). The system-wide install (when run as root) creates two additional symlinks in `/usr/local/bin`. No hardware, intent or service behavior changed.
+
+## CHG-029 — resolve command-name inconsistencies left by CHG-028
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-20
+- **subject:** `fix(cli): GUI wrappers/docs use fan-control-gui; behavioral name tests`
+- **how:** A repository-wide audit found seven inconsistencies from the CHG-028 alias change; all fixed:
+  - `scripts/launch.sh` resolved the GUI via `/usr/local/bin/fan-control` (now the CLI) — changed to `fan-control-gui` in all three candidates, plus the comment and error string.
+  - `packages/fan-control/pyproject.toml` still declared a pip console script `fan-control = fan_control.gui.surface:main` (a GUI binary under the new CLI name) — renamed to `fan-control-gui`.
+  - `README.md` "First use" and "Safe working examples" blocks still used the legacy `fan-ctl` command — normalized to the canonical `fanctl`, with `fan`/`fan-control` aliases shown once.
+  - `CHANGES.md` CHG-028 "verify" claim of 47 passing tests was a copy-paste from a broader run — corrected to the actual 49 pass + 2 skips of the two named test files.
+  - `test_ctl.py`: replaced the source-text grep for `cmd_gui` with a behavioural test (stubbed `shutil.which`/`Popen`) asserting the spawned command is built from `fan-control-gui`, never `fan-control`.
+  - Added contract tests pinning `scripts/launch.sh` and the `pyproject.toml` console script to `fan-control-gui`, and docs (README/INSTALL/manual) to the new names with no stale `fan-ctl` in README.
+  - `scripts/fan-control` comment no longer presents `~/.local/bin/fan-control` as a GUI symlink.
+- **reverse:** revert these six files; each change is additive/behaviour-preserving with respect to the intended CHG-028 semantics.
+- **verify:** `pytest tests/test_install_contract.py packages/fan-control/tests/test_ctl.py` → 49 pass (2 host-dependent skips); `./scripts/check.sh --quick` all 7 gates green (346 headless + 20 GUI + 21 analysis, flake8, imports, one-EC-path).
+- **side_effects:** `pip install -e` now creates a `fan-control-gui` console script instead of `fan-control` — the old GUI command name is intentionally gone (CHG-028). No hardware, intent or service behavior changed.
+
+## CHG-030 — installer heals stale installed code; health detects link/module drift
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-20
+- **subject:** `fix(install): refresh installed venv modules and flag stale symlink targets`
+- **how:** A read-only audit compared the checkout with `/opt/fan-control`, `/usr/local/bin`, system config and launchers. Findings and fixes:
+  - Idempotence gap: `install_daemon_source()` only *removed* the legacy vendored copy; `--health` reported `DRIFT` for the installed `enforce.py` and said "fix: sudo scripts/install.sh" — but a rerun never healed it. It now refreshes `enforce.py` **and** `ctl.py` in the installed venv from the checkout (with backup, dry-run guard, and a service restart only when the daemon changed). The two modules the PATH bootstrap and the unit actually run can no longer stay stale across a reinstall.
+  - `installed_daemon_module()` generalized to `installed_module NAME`, shared by health and refresh so they inspect the same paths.
+  - `health()` now checks symlink **targets** (`readlink -f`) against `$REPO/scripts/fanctl` and `$REPO/scripts/fan-control`, not just `-L` existence, and checks the installed `ctl.py` for drift. Verified on this host: health now reports the stale `/opt` link, stale `enforce.py` and stale `ctl.py` — previously it caught only the enforcer.
+  - `uninstall.sh` now removes the user-local `fan`/`fan-control`/`fan-control-gui` aliases created by early CHG-028 smoke tests, the installed hicolor icon copies, and the timestamped `.bak.*` files that accumulate across reinstalls.
+  - Added contract tests for module refresh, link-drift checks and uninstall cleanup.
+- **reverse:** revert `scripts/install.sh`, `scripts/uninstall.sh` and the test; no system state was changed by this work.
+- **verify:** `bash -n` on both scripts clean; `pytest tests/test_install_contract.py` 17 pass (2 skips); `./scripts/check.sh --quick` all 7 gates green. `scripts/install.sh --health` on this host now reports the three real DRIFT conditions (was silent on two of them).
+- **side_effects:** none on the installed system — the fixes only change what a future root run of `install.sh`/`uninstall.sh` does. The audit's P0/P1 findings (stale installed `enforce.py` still lacking the CHG-024 fix, stale `ctl.py` GUI name, missing system links, stale autostart/manifest) remain live on this host until a root install is performed; this host has no passwordless sudo. The `.venv` package refresh is a targeted file copy, not a full `pip install` — it updates the two behaviour-bearing modules the project actually executes.
+
+## CHG-031 — optional temperature label on tray/panel icon
+
+- **scope:** `project` · **status:** `applied` · **kind:** `script` · **date:** 2026-11-26
+- **subject:** `feat(gui): optionally show package temperature on the tray icon`
+- **how:**
+  - `fan_control/gui/tray_icon.py`: added `set_label(text)`; XApp uses `set_label`, Ayatana uses best-effort `set_label` (no-op where unsupported).
+  - `fan_control/config.py`: added `UI_SETTINGS_FILE`, `UI_DEFAULTS` (`tray_show_temperature: True`), and `load_ui_settings`/`save_ui_settings`/`get_ui_setting`/`set_ui_setting` for small persisted UI display options.
+  - `fan_control/surface.py`: menu model includes a checked `toggle-temp-label` command (“Show temperature on panel”) backed by `config.get_ui_setting("tray_show_temperature")`.
+  - `fan_control/gui/surface.py`: handles `toggle-temp-label`, persists the setting, and applies a tray label (`{pkg:.0f}°C` or `--°C` when unavailable; empty when disabled) on every snapshot refresh.
+  - `fan_control/gui/app.py`: the full GUI app tray icon also applies the same optional temperature label from `hw.temperatures` on refresh.
+  - `assets/cinnamon/fan-control@local/settings-schema.json`: clarified `show_icon` description to “Show temperature label on panel” (the applet already displayed the temperature label; description was misleading).
+  - `tests/test_surface.py`: isolated UI settings in the `ctl` fixture; updated checked-menu assertion and added `test_menu_has_optional_temperature_display_toggle`.
+- **reverse:** revert the listed files; remove `UI_SETTINGS_FILE` (`~/.config/fan_control/ui.json`) if present. No hardware/intent/service behavior changes.
+- **verify:** `.venv-gui/bin/pytest packages/fan-control/tests/test_surface.py packages/fan-control/tests/test_gui_surface.py -q` → 61 passed (includes new toggle test). `./scripts/check.sh --quick` → all 7 gates green (349 headless + 2 skipped, 20 GUI, 21 analysis, notebook, flake8, imports, single EC write path).
+- **side_effects:** Default is on — existing tray users will see package temperature next to the tray icon after update; can be disabled from the tray menu “Show temperature on panel”. Ayatana backend label support is best-effort; XApp (preferred on Cinnamon/Mint) shows the label. No fan control, intent, enforcer, or hardware write behavior changed.
+
+## CHG-032 — stop tray idle spin; audit one-shot scheduling; reduce GUI redraws
+
+- **scope:** `project` · **status:** `applied` · **kind:** `package` · **date:** 2026-11-27
+- **subject:** `perf(gui): eliminate tray busy loop and cut menu/animation churn`
+- **how:**
+  - `fan_control/gui/surface.py`: the startup sample was passed directly to `GLib.idle_add` while `_tick()` returned `True` for its recurring timeout role. GLib therefore reran it continuously at idle priority. Startup now uses a one-shot adapter; all Python idle callbacks in the monorepo route through `fan_control/gui/async_util.py:run_idle_once`, which discards callback return values and always returns `False`.
+  - `fan_control/gui/async_util.py`: added a lazy, single-worker **daemon** executor with idempotent non-blocking shutdown. `SurfaceApp` and the full dashboard use it so a blocked hardware/D-Bus read cannot keep the process alive after the UI quits.
+  - `fan_control/gui/surface.py`: one-shot source IDs are tracked and cancelled on shutdown; worker-delivered callbacks recheck shutdown state. UI settings are read on a five-second cache in the sampler worker, not parsed on every GTK repaint. Unchanged slider adjustments are not reset.
+  - Taskbar menu rows are built once and updated in place; status/checkmark changes no longer destroy and recreate the whole `Gtk.Menu`. A menu refresh now reuses the existing backend proxy.
+  - `packages/fanviz/fanviz/animations.py`: visible fan redraws capped at 12fps instead of 20fps (40% fewer redraws; 60% below the original 30fps loop). Hidden-tab self-stop behavior is unchanged.
+  - `scripts/bench_gui.py`: repeatable private-Xvfb benchmark with fake hardware, temporary intent/lock/settings files, its own authenticated X server, process-CPU/context-switch counts, menu allocation counts, and actual Cairo render counts.
+  - Regression coverage: `tests/test_idle_scheduling.py` pins one-shot return semantics, daemon shutdown, the single direct `idle_add` call, and GJS timer cleanup. `test_gui_surface.py` covers startup cancellation, menu reuse, settings caching, unchanged sliders, and the real open-panel → change both fan intents → close/reopen → quit workflow on private Xvfb.
+- **reverse:** revert the listed source/test files; delete `scripts/bench_gui.py`, `tests/test_idle_scheduling.py`, and this entry. Reinstall/restart the previous package to restore running processes. No on-disk intent, hardware, service, or clock state needs migration.
+- **verify:** Baseline cProfile of the broken tray: 6,286 `_apply_snapshot` calls in 3.001s, approximately 99% CPU, and 14,302 context switches in 3s. Fixed private-Xvfb benchmark: 3 samples in 6.001s (30/min), 0.809% CPU, 53 context switches, 1 unique menu across 200 refreshes (22.114ms), 12.0 animation fps with 73 actual renders. A safety run with `DISPLAY=:0` still created its own private display and completed without hardware access. Focused regression suite: 46 passed. Full gate: 356 headless passed + 2 skipped, 29 GUI passed, 21 analysis passed, notebook/flake8/imports/single-EC-path/shell checks passed; mypy unavailable.
+- **side_effects:** Visible decorative fan rotation is now 12fps. Menu status text updates in place. Background GUI workers are daemon threads and stop accepting work at shutdown. No fan intent, EC write path, thermal policy, timer cadence, consent behavior, or tray backend selection changed. Running GUI processes must restart to pick up the fix.
+
+## CHG-033 — the Thermal tab becomes a real control surface for the thermal guard
+
+- **scope:** `project` · **status:** `applied` · **kind:** `package` · **date:** 2026-11-27
+- **subject:** `feat(gui): thermal tab shows live guard state, levels, throttling counters, event log, and working start/restore/undo controls`
+- **how:**
+  - New module `fan_control/gui/thermal_page.py` builds the Thermal tab once and renders one `ThermalView` per sample. The tab now shows: guard level/package/GPU temps, the action applied (with a red "WRITE FAILED" when a sysfs write failed), the cooldown hold countdown, the kernel throttle counters, the level ladder with the thresholds actually in force, every clock surface (current vs stock, owner), the event-log tail, and inline feedback for the last control action.
+  - Controls: Start/Stop the guard service (follows the service's own enabled/disabled state), Restore full clocks, Undo last clock change, and manual turbo / max-perf / power-profile Set buttons. A manual control the guard would overwrite every sample (turbo / max-perf while running) is disabled with the reason in its tooltip instead of failing silently.
+  - `fan_control/thermal_guard.py`: `ThermalGuard.snapshot()` now also writes the thresholds in force (`"thresholds": asdict(self.th)`) so the panel describes the policy the unit actually runs, falling back to `Thresholds()` defaults when absent.
+  - `fan_control/gui/surface.py`: `_thermal_page()` returns `ThermalPage.build()`. The sampler reads `read_view()` off the main loop (guard state every 2 s tick; surfaces/history/log on the 15 s clock, re-read after any control action), `_apply_snapshot` renders into the tab, and every action's result is written inline — no blocking `Gtk.MessageDialog.run()`, since that would freeze a surface that keeps sampling.
+  - Tests: `tests/test_thermal_panel.py` (headless, 28 tests on `read_view`/`tail_lines`/`level_rows`/thresholds) and `tests/test_gui_thermal.py` (GUI, private Xvfb, 25 tests on wiring/effect, asserting behaviour not pixels).
+- **reverse:** revert `thermal_page.py`, `thermal_guard.py`, `surface.py`, and delete the two new test files plus this entry. The tray falls back to no Thermal tab rendering (the old thin label/button were removed). No migration of intent/hardware/service state.
+- **verify:** `.venv-gui/bin/pytest packages/fan-control/tests/test_thermal_panel.py packages/fan-control/tests/test_gui_thermal.py packages/fan-control/tests/test_gui_surface.py` → 88 passed; full `./scripts/check.sh --quick` → all 7 gates green (386 headless + 2 skipped, 55 GUI, 21 analysis, notebook, flake8, imports, single EC write path).
+- **side_effects:** Reads `/var/log/fan-control/thermal-guard.log` (mode 644, world-readable) from the end (~16 KB / ~40 lines) on the slow clock — never writes it. Style classes (`thermal-*`) live in `gui/css.py` but the tray window does not load that CSS today, so they are cosmetic only. Existing tray users see the same tab title; opening the window now shows the control surface instead of a single label and button. The guard daemon itself is unchanged.

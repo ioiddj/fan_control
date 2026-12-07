@@ -39,11 +39,14 @@ class TempHeatmap:
             label = parts[1] if len(parts) > 1 else key
             grouped.setdefault(group, []).append((label, temp))
 
-        self._sensors = []
+        sensors: list[tuple[str, str, float]] = []
         for group in sorted(grouped):
             for label, temp in sorted(grouped[group], key=lambda x: -x[1]):
-                self._sensors.append((group, label, temp))
+                sensors.append((group, label, temp))
 
+        if sensors == self._sensors:
+            return
+        self._sensors = sensors
         if self._widget is not None:
             self._widget.queue_draw()
 

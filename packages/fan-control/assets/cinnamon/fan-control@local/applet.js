@@ -1,4 +1,5 @@
 const Applet = imports.ui.applet;
+const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const Lang = imports.lang;
 const Mainloop = imports.mainloop;
@@ -44,6 +45,7 @@ FanControlApplet.prototype = {
             this._refreshId = null;
             this._state = null;
             this._updatingSwitch = false;
+            this._reading = false;
             this.menuManager = new PopupMenu.PopupMenuManager(this);
             this.menu = new Applet.AppletPopupMenu(this, orientation);
             this.menuManager.addMenu(this.menu);
@@ -128,17 +130,43 @@ FanControlApplet.prototype = {
             " --template " + this._shellQuote(tpl) + " --json";
     },
 
-    _readPanelState: function () {
+    _readPanelStateAsync: function (callback) {
+        if (this._reading) {
+            return;
+        }
+        this._reading = true;
         try {
-            let [ok, out] = GLib.spawn_command_line_sync(this._panelStateCmd());
-            if (!ok || !out) return null;
-            let text = out instanceof Uint8Array
-                ? imports.byteArray.toString(out)
-                : String(out);
-            return JSON.parse(text);
+            let argv = [
+                "/usr/bin/env",
+                "PYTHONPATH=" + this._pkgDir(),
+                "/usr/bin/python3",
+                "-m", "fan_control.panel_state",
+                "--unit", (this.unit === "f" ? "f" : "c"),
+                "--template", (this.label_template || DEFAULT_TEMPLATE),
+                "--json"
+            ];
+            let proc = Gio.Subprocess.new(
+                argv,
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+            );
+            proc.communicate_utf8_async(null, null, Lang.bind(this, function (p, res) {
+                this._reading = false;
+                try {
+                    let [ok, stdout, stderr] = p.communicate_utf8_finish(res);
+                    if (!ok || !stdout) {
+                        callback(null);
+                        return;
+                    }
+                    callback(JSON.parse(stdout));
+                } catch (e) {
+                    global.logError(UUID + ": panel_state: " + e.message);
+                    callback(null);
+                }
+            }));
         } catch (e) {
-            global.logError(UUID + ": panel_state: " + e.message);
-            return null;
+            this._reading = false;
+            global.logError(UUID + ": panel_state spawn: " + e.message);
+            callback(null);
         }
     },
 
@@ -257,7 +285,13 @@ FanControlApplet.prototype = {
         if (this.launch_gui !== false) {
             let openGui = new PopupMenu.PopupMenuItem("Open Fan Control GUI…");
             openGui.connect("activate", Lang.bind(this, function () {
-                this._spawn(HOME + "/.local/bin/fan-control");
+                // `fan-control` is the headless CLI alias; the GUI is
+                // `fan-control-gui` on PATH. Prefer the installed absolute path,
+                // then the legacy user-local path from older installs.
+                let gui = "/usr/local/bin/fan-control-gui";
+                let legacy = HOME + "/.local/bin/fan-control-gui";
+                let probe = new Gio.File({ path: gui });
+                this._spawn(probe.query_exists(null) ? gui : legacy);
             }));
             this.menu.addMenuItem(openGui);
         }
@@ -319,18 +353,23 @@ FanControlApplet.prototype = {
                 let trend = TREND_GLYPH[st.trend] || "";
                 let text = f.label + "  " + f.rpm + " rpm (" + f.pct_rpm + "%)";
                 row.label.set_text(text);
-                // rebuild meter segments
-                row.meter.destroy_all_children();
-                for (let s = 0; s < 5; s++) {
-                    let on = s < f.segments;
-                    let seg = new St.Widget({
-                        width: 8,
-                        height: 3,
-                        style: on
-                            ? "background-color: #7ab8ff; border-radius: 1px;"
-                            : "background-color: rgba(128,128,128,0.35); border-radius: 1px;"
-                    });
-                    row.meter.add_child(seg);
+                // Rebuild the meter only when the segment count actually changes.
+                // This runs every 3s; recreating 10 St.Widgets with inline styles
+                // on each tick forced ~200 needless CSS recomputes/min in the shell.
+                if (row._segments !== f.segments) {
+                    row._segments = f.segments;
+                    row.meter.destroy_all_children();
+                    for (let s = 0; s < 5; s++) {
+                        let on = s < f.segments;
+                        let seg = new St.Widget({
+                            width: 8,
+                            height: 3,
+                            style: on
+                                ? "background-color: #7ab8ff; border-radius: 1px;"
+                                : "background-color: rgba(128,128,128,0.35); border-radius: 1px;"
+                        });
+                        row.meter.add_child(seg);
+                    }
                 }
             }
         }
@@ -345,8 +384,7 @@ FanControlApplet.prototype = {
         }
     },
 
-    _refresh: function () {
-        let st = this._readPanelState();
+    _applyState: function (st) {
         this._state = st;
 
         if (this.show_icon === false) {
@@ -373,6 +411,10 @@ FanControlApplet.prototype = {
         } else {
             this.set_applet_tooltip(TITLE + " — no panel state (collector error)");
         }
+    },
+
+    _refresh: function () {
+        this._readPanelStateAsync(Lang.bind(this, this._applyState));
     },
 
     _refreshTick: function () {

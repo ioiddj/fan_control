@@ -22,11 +22,11 @@ The package's post-install script:
 After install:
 
 ```bash
-fan-ctl triage
-fan-ctl status --json
-sudo fan-ctl apply --profile "Broken GPU Fan" --execute
-fan-control --panel
-fan-control-tui
+fanctl triage                    # also available as `fan` and `fan-control`
+fanctl status --json
+sudo fanctl apply --profile "Broken GPU Fan" --execute
+fan-control-gui --panel          # GTK tray + control window
+fan-control-tui                  # Textual TUI
 ```
 
 ## Safety note

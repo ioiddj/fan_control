@@ -15,6 +15,7 @@ ADAPTIVE_CONFIG_FILE = CONFIG_DIR / "adaptive_config.json"
 ADAPTIVE_STATE_FILE = Path("/tmp/fan_adaptive_state")
 STATE_FILE = CONFIG_DIR / "last_state.json"
 LOG_DIR = CONFIG_DIR / "logs"
+UI_SETTINGS_FILE = CONFIG_DIR / "ui.json"
 
 
 @dataclass
@@ -216,6 +217,11 @@ def check_profile_safety(fans: dict[int, int]) -> tuple[dict[int, int], list[str
     at max to compensate. Conversely nothing may command fan1 off while
     the CPU depends on it.
 
+    The CPU fan must also be actively driven (manual, full) when the GPU
+    fan is held off: on this shared EC register, returning the CPU fan to
+    auto while commanding the GPU fan off does not reliably hold the GPU
+    fan at the EC floor.
+
     Returns (adjusted_fans, notes, refusal). If refusal is not None the
     profile must NOT be applied.
     """
@@ -225,10 +231,10 @@ def check_profile_safety(fans: dict[int, int]) -> tuple[dict[int, int], list[str
     gpu = adjusted.get(3, -1)
     if cpu == 0:
         return adjusted, notes, "refused: CPU fan off would overheat the CPU"
-    if gpu == 0 and cpu not in (-1, 255):
+    if gpu == 0 and cpu != 255:
         adjusted[1] = 255
         notes.append("CPU fan forced to max to compensate for GPU fan off")
-    if gpu == 0 and cpu in (-1, 255):
+    elif gpu == 0 and cpu == 255:
         notes.append("GPU fan held off after CPU max (EC floor ~500 rpm)")
     return adjusted, notes, None
 
@@ -602,3 +608,42 @@ def get_adaptive_state() -> dict | None:
         return json.loads(ADAPTIVE_STATE_FILE.read_text())
     except (json.JSONDecodeError, OSError):
         return None
+
+
+# ── UI settings (tray/app panel display options) ────────────────────────────
+
+UI_DEFAULTS: dict[str, Any] = {
+    "tray_show_temperature": True,
+    "tray_temperature_unit": "c",  # "c" or "f", for GTK tray/app panel label
+}
+
+
+def load_ui_settings() -> dict[str, Any]:
+    """Load UI settings from disk, merged over defaults."""
+    data = dict(UI_DEFAULTS)
+    try:
+        raw = json.loads(UI_SETTINGS_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return data
+    if isinstance(raw, dict):
+        data.update(raw)
+    return data
+
+
+def save_ui_settings(settings: dict[str, Any]) -> Path:
+    ensure_dirs()
+    UI_SETTINGS_FILE.write_text(json.dumps(settings, indent=2, sort_keys=True))
+    return UI_SETTINGS_FILE
+
+
+def get_ui_setting(key: str, default: Any = None) -> Any:
+    settings = load_ui_settings()
+    if key in settings:
+        return settings[key]
+    return UI_DEFAULTS.get(key, default)
+
+
+def set_ui_setting(key: str, value: Any) -> Path:
+    settings = load_ui_settings()
+    settings[key] = value
+    return save_ui_settings(settings)

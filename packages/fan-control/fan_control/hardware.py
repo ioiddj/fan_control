@@ -35,6 +35,9 @@ _DISCOVER_CACHE: tuple[
     tuple[str, ...], Path | None, list[int], list[tuple[str, Path]], dict[int, tuple[str, int, int, int]]
 ] | None = None
 
+_STATE_CACHE: tuple[tuple[tuple[str, ...], float], "SystemState"] | None = None
+_STATE_CACHE_TTL = 1.0
+
 _NVIDIA_SMI_PATH: str | None = None
 _NVIDIA_SMI_LOOKED_UP: bool = False
 _NVIDIA_STATE_CACHE: tuple[float, GpuState] | None = None
@@ -168,19 +171,53 @@ def _build_discover_cache() -> tuple[
     return hwmon_dirs, fan_hwmon, fan_indices, temp_sensors, fan_static
 
 
-def _discover_layout() -> tuple[Path | None, list[int], list[tuple[str, Path]], dict[int, tuple[str, int, int, int]]]:
+def _discover_layout() -> tuple[
+    Path | None, list[int], list[tuple[str, Path]], dict[int, tuple[str, int, int, int]]
+]:
     global _DISCOVER_CACHE
     hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
     if _DISCOVER_CACHE is not None and _DISCOVER_CACHE[0] == hwmon_dirs:
         cached_hwmon = _DISCOVER_CACHE[1]
         if cached_hwmon is None or cached_hwmon.exists():
-            return _DISCOVER_CACHE[1], list(_DISCOVER_CACHE[2]), list(_DISCOVER_CACHE[3]), dict(_DISCOVER_CACHE[4])
+            return (
+                _DISCOVER_CACHE[1], list(_DISCOVER_CACHE[2]),
+                list(_DISCOVER_CACHE[3]), dict(_DISCOVER_CACHE[4]),
+            )
     _DISCOVER_CACHE = _build_discover_cache()
-    return _DISCOVER_CACHE[1], list(_DISCOVER_CACHE[2]), list(_DISCOVER_CACHE[3]), dict(_DISCOVER_CACHE[4])
+    return (
+        _DISCOVER_CACHE[1], list(_DISCOVER_CACHE[2]),
+        list(_DISCOVER_CACHE[3]), dict(_DISCOVER_CACHE[4]),
+    )
 
 
-def discover() -> SystemState:
-    """Probe hardware and return current system state."""
+def discover(force: bool = False) -> SystemState:
+    """Probe hardware and return current system state.
+
+    Results are cached briefly to avoid redundant sysfs reads when multiple
+    surfaces poll in the same interval. Pass force=True to bypass the cache.
+    """
+    global _STATE_CACHE
+    now = time.monotonic()
+    hwmon_dirs = tuple(sorted(glob.glob(HWMON_GLOB)))
+    if (
+        not force
+        and _STATE_CACHE is not None
+        and _STATE_CACHE[0][0] == hwmon_dirs
+        and (now - _STATE_CACHE[0][1]) < _STATE_CACHE_TTL
+    ):
+        cached = _STATE_CACHE[1]
+        # Return a shallow copy so callers cannot mutate the cached snapshot.
+        return SystemState(
+            hwmon_path=cached.hwmon_path,
+            fans=[FanState(
+                index=f.index, label=f.label, rpm=f.rpm, pwm=f.pwm,
+                pwm_enable=f.pwm_enable, pwm_max=f.pwm_max, pwm_min=f.pwm_min,
+                rpm_max=f.rpm_max,
+            ) for f in cached.fans],
+            temperatures=dict(cached.temperatures),
+            module_loaded=cached.module_loaded,
+        )
+
     state = SystemState()
     state.module_loaded = is_module_loaded()
 
@@ -194,6 +231,7 @@ def discover() -> SystemState:
         state.temperatures[full_label] = val / 1000.0
 
     if hwmon is None:
+        _STATE_CACHE = ((hwmon_dirs, now), state)
         return state
 
     state.hwmon_path = str(hwmon)
@@ -211,6 +249,7 @@ def discover() -> SystemState:
         fan.rpm_max = rpm_max
         state.fans.append(fan)
 
+    _STATE_CACHE = ((hwmon_dirs, now), state)
     return state
 
 

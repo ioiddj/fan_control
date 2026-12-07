@@ -5,6 +5,7 @@ Run with:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -94,7 +95,10 @@ def test_apply_refuses_cpu_off_without_write(capsys):
     apply.assert_not_called()
 
 
-def test_apply_execute_writes(capsys):
+def test_apply_execute_writes(capsys, monkeypatch, tmp_path):
+    # Unit test: never write intent to the real system path, which may not
+    # exist (or be writable) on a host where fan-control is not installed.
+    monkeypatch.setattr(intent, "INTENT_PATH", tmp_path / "desired.json")
     fake = hardware.SystemState(
         hwmon_path="/fake",
         fans=[hardware.FanState(index=1, rpm=7000, pwm=255, pwm_enable=1),
@@ -519,3 +523,37 @@ def test_off_gpu_records_compensated_cpu_max(capsys, intent_file):
     got = _recorded(intent_file)
     assert got["1"]["pwm"] == 255, "CPU fan not compensated in recorded intent"
     assert got["3"]["off"] is True
+
+
+def test_gui_command_uses_the_gui_name_not_the_cli_alias(monkeypatch):
+    """`fan-control` is the headless CLI; launching the GUI must use its own name.
+
+    Behavioural check: stub `which` and `Popen`, then assert the command that
+    would actually be spawned is built from the GUI name. A source-text grep
+    would pass even when a GUI wrapper still points at the CLI alias.
+    """
+    import shutil
+
+    asked: list[str] = []
+
+    def fake_which(name):
+        asked.append(name)
+        return "/usr/local/bin/fan-control-gui" if name == "fan-control-gui" else None
+
+    monkeypatch.setattr(shutil, "which", fake_which)
+
+    captured: dict = {}
+
+    class FakePopen:
+        def __init__(self, cmd, **kwargs):
+            captured["cmd"] = cmd
+            self.pid = 4242
+
+    monkeypatch.setattr(ctl.subprocess, "Popen", FakePopen)
+    monkeypatch.setenv("DISPLAY", ":99")
+
+    args = argparse.Namespace(panel=True, json=True)
+    assert ctl.cmd_gui(args) == ctl.EX_OK
+    assert "fan-control-gui" in asked, "cmd_gui did not look up the GUI name"
+    assert "fan-control" not in asked, "cmd_gui must not resolve the CLI alias"
+    assert captured["cmd"] == ["/usr/local/bin/fan-control-gui", "--panel"]

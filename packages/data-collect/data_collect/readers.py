@@ -268,6 +268,10 @@ def read_all(names: list[str], tier: Tier, *, audio_seconds: float) -> dict[str,
 
     row: dict[str, str] = {}
     gpu: dict[str, float | None] = {}
+    # camera_present and ambient_lux come from the same probe (an ffmpeg frame
+    # grab). Do it once per tick rather than twice: two spawns and two opens of
+    # the camera per FULL-tier tick cost ~150 ms and can contend for the device.
+    camera: tuple[bool, float | None] | None = None
 
     for n in names:
         src = SOURCES.get(n)
@@ -289,10 +293,14 @@ def read_all(names: list[str], tier: Tier, *, audio_seconds: float) -> dict[str,
                 gpu = nvidia_smi()
             val = gpu.get(src.name)
         elif src.name == "camera_present":
-            present, _ = camera_probe()
+            if camera is None:
+                camera = camera_probe()
+            present, _ = camera
             val = 1 if present else 0
         elif src.name == "ambient_lux":
-            present, lux = camera_probe()
+            if camera is None:
+                camera = camera_probe()
+            present, lux = camera
             val = lux if present else None
         elif src.name == "wifi_link_up":
             val = wifi_link_up()

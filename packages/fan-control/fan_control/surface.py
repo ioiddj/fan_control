@@ -33,7 +33,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional, TextIO
 
-from . import config, hardware, intent, states
+from . import clock_interop, config, hardware, intent, states
+from .debug import debug
 from fan_control.config import _UNSET
 from .states import FanState
 
@@ -41,10 +42,9 @@ from .states import FanState
 #: seconds, so a faster poll costs wakeups and shows nothing new.
 SAMPLE_SECONDS = 2.0
 
-#: How often the enforcer's unit state is re-read. This is a subprocess, and a
-#: subprocess per repaint would put a 3 s-timeout call on the UI thread every
-#: two seconds. The unit does not flap in under half a minute, so it is polled
-#: far more slowly than the fans and cached in between. `r` forces a re-read.
+#: How often the enforcer's unit state is re-read over D-Bus. The unit does not
+#: flap in under half a minute, so it is polled far more slowly than the fans
+#: and cached in between. `r` forces a re-read.
 ENFORCER_POLL_SECONDS = 30.0
 
 #: Where the offline manual lives, relative to the installed package.
@@ -278,6 +278,8 @@ class SurfaceController:
             intent.commit(target, path=self._intent_path)
         except intent.IntentRefused as exc:
             raise SurfaceError(str(exc)) from exc
+        except OSError as exc:
+            raise SurfaceError(f"cannot record intent: {exc}") from exc
 
         self._last_change = self._clock()
         return self.snapshot(force=True)
@@ -296,6 +298,8 @@ class SurfaceController:
             intent.commit(target, path=self._intent_path)
         except intent.IntentRefused as exc:
             raise SurfaceError(str(exc)) from exc
+        except OSError as exc:
+            raise SurfaceError(f"cannot record intent: {exc}") from exc
         self._last_change = self._clock()
         return self.snapshot(force=True)
 
@@ -307,6 +311,8 @@ class SurfaceController:
             intent.commit(profile.fans, path=self._intent_path)
         except intent.IntentRefused as exc:
             raise SurfaceError(str(exc)) from exc
+        except OSError as exc:
+            raise SurfaceError(f"cannot record intent: {exc}") from exc
         self._last_change = self._clock()
         return self.snapshot(force=True)
 
@@ -455,7 +461,14 @@ class SurfaceController:
                 kind=ActionKind.PROFILE,
             ))
 
+        show_temp = bool(config.get_ui_setting("tray_show_temperature", True))
         items.append(MenuItem(id="panel", label="Control Panel…", kind=ActionKind.COMMAND))
+        items.append(MenuItem(
+            id="toggle-temp-label", kind=ActionKind.COMMAND,
+            label="Show temperature on panel",
+            checked=show_temp,
+            detail="Show package temperature next to the tray icon.",
+        ))
         items.append(MenuItem(id="help", label="Help / Manual…", kind=ActionKind.COMMAND,
                               accelerator="h"))
         items.append(MenuItem(id="quit", label="Quit", kind=ActionKind.COMMAND,
@@ -490,13 +503,19 @@ def _profile_names() -> list[str]:
 
 
 def _enforcer_state() -> dict:
-    """Enforcer unit state. Kept out of the class so tests can patch it."""
-    import subprocess
+    """Enforcer unit state over D-Bus — no systemctl subprocess.
+
+    Kept out of the class so tests can patch it. Contract is unchanged from the
+    systemctl version: ``{"active": <raw ActiveState string> or None}``. Any
+    failure or unreachable bus is a soft ``None`` — the tray must never die for
+    a status read — and is reported through the opt-in debug logger only.
+    """
     try:
-        proc = subprocess.run(
-            ["systemctl", "is-active", "fan-enforcer.service"],
-            capture_output=True, text=True, timeout=3,
-        )
-        return {"active": (proc.stdout or "").strip() or None}
-    except (OSError, subprocess.SubprocessError):
+        state = clock_interop.systemd_active_state("fan-enforcer.service")
+    except Exception as exc:  # noqa: BLE001 - a bus outage must not take the tray down
+        debug("enforcer state read failed: {}", exc)
         return {"active": None}
+    if state == "unavailable":
+        debug("enforcer state unavailable (bus outage or unit missing)")
+        return {"active": None}
+    return {"active": state or None}

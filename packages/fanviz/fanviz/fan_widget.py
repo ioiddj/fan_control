@@ -85,6 +85,7 @@ class FanWidget:
         widget.set_app_paintable(True)
         self._alive = True
         _get_engine().register(self)
+        _get_engine().ensure_running()
 
     def detach(self) -> None:
         self._alive = False
@@ -93,13 +94,49 @@ class FanWidget:
 
     def update(self, **kwargs: object) -> None:
         """Update props. Accepts any FanProps field name."""
+        changed = False
         for key, val in kwargs.items():
-            if hasattr(self.props, key):
+            if hasattr(self.props, key) and getattr(self.props, key) != val:
                 object.__setattr__(self.props, key, val)
+                changed = True
         if "rpm" in kwargs:
             self._target_rpm = float(self.props.rpm)
-        if self._widget is not None:
+        if changed and self._widget is not None:
             self._widget.queue_draw()
+        if changed or self.needs_animation():
+            _get_engine().ensure_running()
+
+    def _is_visible(self) -> bool:
+        """Whether the drawing area is mapped (i.e. its tab is on screen).
+
+        A hidden widget must not keep the shared 12fps timer alive: the fan
+        looks identical to nobody, and the engine's tick would still fire and
+        iterate every registered widget. A test/widget without ``get_mapped``
+        is treated as visible so the animation still runs.
+        """
+        if self._widget is None:
+            return False
+        try:
+            return bool(self._widget.get_mapped())
+        except Exception:
+            return True
+
+    def needs_animation(self) -> bool:
+        if not self._alive or not self._is_visible():
+            return False
+        if abs(self._target_rpm - self._display_rpm) > 0.5 or self._display_rpm > 0.5:
+            return True
+        if self.props.color_variant == ColorVariant.ANIMATED and (
+            self._display_rpm > 0 or self._target_rpm > 0
+        ):
+            return True
+        if self.props.selected and self.props.selection in (
+            SelectionMode.MARCHING_ANTS,
+            SelectionMode.GLOW_PULSE,
+            SelectionMode.HAZARD_STREAMING,
+        ):
+            return True
+        return False
 
     # ── animation tick ──
 
@@ -107,6 +144,9 @@ class FanWidget:
         if not self._alive:
             return
         self._frame = frame
+        prev_rpm = self._display_rpm
+        prev_angle = self._angle
+
         diff = self._target_rpm - self._display_rpm
         self._display_rpm += diff * self.SMOOTHING
         if abs(diff) < 0.5:
@@ -115,7 +155,30 @@ class FanWidget:
             rps = self._display_rpm / 60.0
             self._angle += rps * 2.0 * math.pi * dt * self.props.anim_speed
             self._angle %= 2.0 * math.pi
-        if self._widget is not None:
+
+        needs_draw = (
+            abs(self._display_rpm - prev_rpm) > 1e-3
+            or abs(self._angle - prev_angle) > 1e-6
+        )
+        # Animated color cycles with frame while the fan is active.
+        if self.props.color_variant == ColorVariant.ANIMATED and (
+            self._display_rpm > 0 or self._target_rpm > 0
+        ):
+            needs_draw = True
+        # Some selection effects are time-varying.
+        if self.props.selected and self.props.selection in (
+            SelectionMode.MARCHING_ANTS,
+            SelectionMode.GLOW_PULSE,
+            SelectionMode.HAZARD_STREAMING,
+        ):
+            needs_draw = True
+
+        if needs_draw and self._widget is not None:
+            try:
+                if not self._widget.get_mapped():
+                    return
+            except Exception:
+                pass
             self._widget.queue_draw()
 
     # ── color derivation ──

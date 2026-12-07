@@ -956,7 +956,8 @@ def cmd_gui(args: argparse.Namespace) -> int:
         return _die("no graphical display available (DISPLAY/WAYLAND_DISPLAY unset)", EX_RUNTIME)
 
     gui_args = ["--panel"] if getattr(args, "panel", False) else []
-    exe = shutil.which("fan-control")
+    # `fan-control` is now the headless CLI alias; the GUI has its own name.
+    exe = shutil.which("fan-control-gui")
     if exe:
         cmd = [exe, *gui_args]
     else:

@@ -177,12 +177,21 @@ def plan(fans: dict[int, int]) -> Plan:
     # Mixed: some fans want duty, some want off. Off is a manual override and
     # is honoured per-fan (PWM 0 + manual enable) while on-fans keep bus duty.
     #
-    # Exception: the CPU fan (fan1) must never be zeroed while another fan
-    # needs cooling — that would overheat the CPU. Coerce fan1 to max instead.
-    # This is the safety backstop that applies even when callers bypass the
-    # CLI's check_profile_safety; the intent layer (intent.save) also refuses
-    # a CPU-off map outright.
-    if 1 in offs and on:
+    # Holding the GPU fan off on this shared EC register requires the CPU fan
+    # to be actively driven (manual/full). If CPU is off/auto while GPU is
+    # requested off, or driven below full, coerce CPU to max so the bus stays
+    # driven and the GPU fan can be held at its EC floor.
+    if 3 in offs and result.on.get(1, 0) < 255:
+        if 1 in offs:
+            result.dropped = [1]
+        result.on[1] = 255
+        result.off = [i for i in offs if i != 1]
+        result.autos = [i for i in autos if i != 1]
+        result.notes.append(
+            "CPU fan forced to max to hold GPU fan off on the shared register"
+        )
+    elif 1 in offs and on:
+        # CPU fan must never be zeroed while another fan needs cooling.
         result.on[1] = 255
         result.off = [i for i in offs if i != 1]
         result.dropped = [1]

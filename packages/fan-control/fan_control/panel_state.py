@@ -138,17 +138,35 @@ def _gpu_fan_on(desired: dict[str, Any] | None) -> bool | None:
 
 
 def _read_fans() -> dict[int, tuple[str, int]]:
-    """Return {index: (label, rpm)} from hwmon (RPM is ground truth)."""
-    try:
-        from fan_control.hardware import discover
+    """Return {index: (label, rpm)} from hwmon (RPM is ground truth).
 
-        state = discover()
+    Reads only the fan sysfs nodes needed by the panel instead of a full
+    hardware discover (which also scans every temperature sensor system-wide).
+    """
+    import glob
+    from pathlib import Path
+
+    try:
+        from fan_control.hardware import HWMON_GLOB, _read_int, _read_str
     except Exception:
         return {}
+
     out: dict[int, tuple[str, int]] = {}
-    for fan in state.fans:
-        label = fan.label or f"Fan {fan.index}"
-        out[fan.index] = (label, int(fan.rpm or 0))
+    try:
+        for hwmon_dir in sorted(glob.glob(HWMON_GLOB)):
+            base = Path(hwmon_dir)
+            name = _read_str(base / "name") or ""
+            if "dell_smm" not in name and "i8k" not in name:
+                continue
+            for i in (1, 3):
+                if not (base / f"fan{i}_input").exists():
+                    continue
+                label = _read_str(base / f"fan{i}_label") or f"Fan {i}"
+                rpm = _read_int(base / f"fan{i}_input") or 0
+                out[i] = (label, int(rpm))
+            break
+    except Exception:
+        return {}
     return out
 
 

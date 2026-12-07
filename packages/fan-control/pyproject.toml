@@ -31,7 +31,7 @@ dev = [
 # The tray icon + control window is the primary surface. It runs on the system
 # interpreter because it needs PyGObject/XApp, which are apt packages rather
 # than pip installs. The TUI below needs the pip deps, so it runs from .venv.
-fan-control = "fan_control.gui.surface:main"
+fan-control-gui = "fan_control.gui.surface:main"
 fan-control-tui = "fan_control.app:main"
 fan-cli = "fan_control.cli:main"
 fan-ctl = "fan_control.ctl:main"

@@ -17,6 +17,7 @@ import json
 import os
 import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Any, cast
 
@@ -197,6 +198,8 @@ class FanSliderTray:
         self._win: Any = None
         self._status_icon: Any = None
         self._rpm_widgets: dict[int, Any] = {}
+        self._GLib: Any = None
+        self._tooltip_refreshing = False
 
         _, Gtk, Gdk, Gio = require_gtk()
         self._Gtk = Gtk
@@ -420,6 +423,10 @@ class FanSliderTray:
         if self._status_icon is not None:
             return
         XApp, GLib = require_xapp()
+        from fan_control.gui.runtime import ensure_gtk3
+
+        ensure_gtk3()
+        self._GLib = GLib
         self._status_icon = XApp.StatusIcon()
         self._status_icon.set_name("fan-control-slider")
         self._status_icon.set_icon_name(self._icon_name())
@@ -433,21 +440,41 @@ class FanSliderTray:
         self._show_popup()
 
     def _update_tooltip(self) -> bool:
-        fans = discover()
-        if fans:
-            parts = []
-            for f in fans:
-                idx = f["index"]
-                spec = self._state.get(idx, {})
-                val = f"{spec.get('pwm', '?')}" if not spec.get("auto") else "auto"
-                parts.append(f"fan{idx}: {val}")
-            tooltip = f"Fan Control · {', '.join(parts)}"
-        else:
-            tooltip = "Fan Control · no fans"
-        try:
-            self._status_icon.set_tooltip_text(tooltip)
-        except Exception:
-            pass
+        if self._tooltip_refreshing or self._GLib is None:
+            return True
+        self._tooltip_refreshing = True
+        state_snapshot = {k: dict(v) for k, v in self._state.items()}
+
+        def work() -> None:
+            from fan_control.gui.async_util import run_idle_once
+
+            try:
+                fans = discover()
+                if fans:
+                    parts = []
+                    for f in fans:
+                        idx = f["index"]
+                        spec = state_snapshot.get(idx, {})
+                        val = f"{spec.get('pwm', '?')}" if not spec.get("auto") else "auto"
+                        parts.append(f"fan{idx}: {val}")
+                    tooltip = f"Fan Control · {', '.join(parts)}"
+                else:
+                    tooltip = "Fan Control · no fans"
+            except Exception:
+                tooltip = "Fan Control"
+
+            def done() -> bool:
+                try:
+                    if self._status_icon is not None:
+                        self._status_icon.set_tooltip_text(tooltip)
+                except Exception:
+                    pass
+                self._tooltip_refreshing = False
+                return False
+
+            run_idle_once(done)
+
+        threading.Thread(target=work, daemon=True).start()
         return True
 
     def run(self, argv=None) -> int:

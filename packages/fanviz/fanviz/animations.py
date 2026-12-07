@@ -1,4 +1,4 @@
-"""Global animation engine — single 30fps timer drives all widgets."""
+"""Global animation engine — one shared, self-stopping timer drives all widgets."""
 
 from __future__ import annotations
 
@@ -14,10 +14,20 @@ class Animatable(Protocol):
 
 
 class AnimationEngine:
-    """Single timer shared by all widgets. Avoids per-widget GLib timers."""
+    """Single timer shared by all widgets. Avoids per-widget GLib timers.
 
-    FPS = 30
-    TICK_MS = 1000 // FPS  # 33ms
+    CPU budget: this timer drives decorative artwork only, so it must never
+    run while nothing is visible or nothing is changing. A spinning fan is
+    redrawn at ``FPS`` frames/second while its tab is mapped; the timer stops
+    itself as soon as every widget reports ``needs_animation() == False`` and
+    is restarted by a widget's ``update()``/``attach()`` when it becomes
+    visible again. Twelve frames per second is enough for a ~200px decorative
+    fan: 40% fewer redraws than the previous 20fps cap and 60% fewer than the
+    original 30fps loop.
+    """
+
+    FPS = 12
+    TICK_MS = 1000 // FPS  # 83ms
 
     def __init__(self) -> None:
         self._widgets: list[weakref.ref[Animatable]] = []
@@ -27,19 +37,40 @@ class AnimationEngine:
 
     def register(self, widget: Animatable) -> None:
         self._widgets.append(weakref.ref(widget))
-        self._start()
+        self.ensure_running()
 
     def unregister(self, widget: Animatable) -> None:
         self._widgets = [w for w in self._widgets if w() is not None and w() is not widget]
 
-    def _start(self) -> None:
+    def ensure_running(self) -> None:
         if self._alive:
+            return
+        if not self._widgets:
             return
         from gi.repository import GLib
         self._tid = GLib.timeout_add(self.TICK_MS, self._tick)
         self._alive = True
 
+    def _widget_needs_animation(self, widget: Animatable) -> bool:
+        fn = getattr(widget, "needs_animation", None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:
+                return True
+        return True
+
     def _tick(self) -> bool:
+        # Self-stopping tail: a widget that becomes hidden (unmapped) is only
+        # discovered here, when the already-scheduled GLib callback fires. That
+        # one wakeup is inherent to a self-stopping timer — GLib sources cannot
+        # be cancelled retroactively, and the widget's `unmap` signal is not a
+        # reliable hook here (it does not fire for a Gtk.Stack page change).
+        # The wakeup is harmless: on_animation_tick() checks get_mapped() and
+        # issues no queue_draw(), so there is no rendering cost, and the source
+        # is removed at the end of this call. Do not "optimise" it away by
+        # stopping other widgets' animation on unmap — that would couple the
+        # shared engine to GTK navigation and break multi-widget cases.
         if not self._alive:
             self._tid = 0
             return False
@@ -49,14 +80,20 @@ class AnimationEngine:
 
         # Drive all registered widgets
         alive_refs: list[weakref.ref[Animatable]] = []
+        needs_more = False
         for ref in self._widgets:
             widget = ref()
             if widget is not None:
-                widget.on_animation_tick(self._frame, dt)
+                try:
+                    widget.on_animation_tick(self._frame, dt)
+                except Exception:
+                    pass
                 alive_refs.append(ref)
+                if self._widget_needs_animation(widget):
+                    needs_more = True
         self._widgets = alive_refs
 
-        if not self._widgets:
+        if not self._widgets or not needs_more:
             self._alive = False
             self._tid = 0
             return False

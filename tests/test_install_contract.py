@@ -70,6 +70,118 @@ def test_udev_rule_does_not_open_pwm_world_writable():
     assert 'ATTR{name}=="dell_smm"' in body, "permission scope must be narrowed to dell_smm"
 
 
+def test_desktop_asset_points_at_an_absolute_launcher():
+    """A GUI session's PATH need not include /usr/local/bin.
+
+    The start-menu and Desktop launchers must work when double-clicked, so
+    TryExec/Exec use the absolute path the installer creates rather than a bare
+    command name.
+    """
+    text = (REPO / "packages" / "fan-control" / "assets" / "fan-control.desktop").read_text()
+    assert "Exec=/usr/local/bin/fan-control-gui" in text
+    assert "TryExec=/usr/local/bin/fan-control-gui" in text
+    assert "Terminal=false" in text, "a launcher must not pop a terminal"
+
+
+def test_installer_creates_a_path_launcher_menu_entry_and_desktop_shortcut():
+    text = INSTALL.read_text()
+    assert "GUI_LINK=\"/usr/local/bin/fan-control-gui\"" in text
+    assert "MENU_ENTRY=\"$TARGET_HOME/.local/share/applications/fan-control.desktop\"" in text
+    assert "DESKTOP_SHORTCUT=\"$TARGET_HOME/Desktop/fan-control.desktop\"" in text
+    # Both .desktop destinations are written from the one source asset, so the
+    # menu entry and the Desktop shortcut cannot drift apart.
+    assert "for dest in \"$MENU_ENTRY\" \"$DESKTOP_SHORTCUT\"" in text
+    assert "\"$DESKTOP_SRC\" \"$dest\"" in text
+    # The Desktop copy is executable so file managers offer "Run as application".
+    assert "install -m 0755" in text
+
+
+def test_headless_cli_is_installed_as_fan_fanctl_and_fan_control():
+    """The headless CLI owns `fan` and `fan-control`; the GUI has its own name.
+
+    A CLI alias must never shadow the tray launcher, so `/usr/local/bin/fan-control`
+    points at scripts/fanctl and the GUI moves to `fan-control-gui`.
+    """
+    text = INSTALL.read_text()
+    assert 'CLI_LINK="/usr/local/bin/fanctl"' in text
+    assert 'FAN_LINK="/usr/local/bin/fan"' in text
+    assert 'FAN_CONTROL_LINK="/usr/local/bin/fan-control"' in text
+    assert 'GUI_LINK="/usr/local/bin/fan-control-gui"' in text
+    assert 'for link in "$CLI_LINK" "$FAN_LINK" "$FAN_CONTROL_LINK"' in text
+    assert '"$REPO/scripts/fanctl" "$link"' in text, "all three links must target fanctl"
+
+
+def test_gui_wrappers_resolve_the_gui_name_not_the_cli_alias():
+    """Both GUI wrappers must use fan-control-gui; fan-control is now the CLI.
+
+    A missed spot here silently launches the headless CLI when the operator
+    asks for the tray/control window — the exact failure CHG-028 exists to end.
+    """
+    launch = (REPO / "scripts" / "launch.sh").read_text()
+    assert "/usr/local/bin/fan-control-gui" in launch
+    assert "$HOME/.local/bin/fan-control-gui" in launch
+    assert '"/usr/local/bin/fan-control"' not in launch
+
+    pyproject = (REPO / "packages" / "fan-control" / "pyproject.toml").read_text()
+    assert 'fan-control-gui = "fan_control.gui.surface:main"' in pyproject
+    assert 'fan-control = "fan_control.gui.surface:main"' not in pyproject
+
+
+def test_docs_use_the_new_command_names():
+    """Docs pin the aliases; stale `fan-ctl`/GUI names regress silently."""
+    readme = (REPO / "README.md").read_text()
+    install = (REPO / "INSTALL.md").read_text()
+    manual = (REPO / "packages" / "fan-control" / "docs" / "manual" / "index.md").read_text()
+    for text in (readme, install, manual):
+        assert "fan-control-gui" in text, "GUI name missing from a doc"
+    assert "fan triage" in readme
+    assert "fan-control triage" in readme
+    assert "fan-ctl " not in readme, "legacy fan-ctl command left in README"
+
+
+def test_uninstaller_removes_every_launcher_it_installed():
+    text = (REPO / "scripts" / "uninstall.sh").read_text()
+    for var in ("CLI_LINK", "FAN_LINK", "FAN_CONTROL_LINK",
+                "GUI_LINK", "MENU_ENTRY", "DESKTOP_SHORTCUT"):
+        assert f'run rm -f "${var}"' in text, f"uninstaller leaves ${var} behind"
+
+
+def test_installer_health_checks_and_manifest_records_the_launchers():
+    text = INSTALL.read_text()
+    for var in ("CLI_LINK", "FAN_LINK", "FAN_CONTROL_LINK",
+                "GUI_LINK", "MENU_ENTRY", "DESKTOP_SHORTCUT"):
+        assert f"${var}" in text
+    assert "start-menu entry present" in text
+    assert "Desktop shortcut present" in text
+    assert "cli_fan=$FAN_LINK" in text
+    assert "cli_fan_control=$FAN_CONTROL_LINK" in text
+    assert "gui_link=$GUI_LINK" in text
+    assert "menu_entry=$MENU_ENTRY" in text
+    assert "desktop_shortcut=$DESKTOP_SHORTCUT" in text
+
+
+def test_installer_refreshes_installed_modules_and_detects_link_drift():
+    """A reinstall heals installed-code drift, and health detects stale links."""
+    text = INSTALL.read_text()
+    # The installed venv package is what the unit/CLI actually run. A rerun
+    # must refresh both modules, not just remove the old vendored copy.
+    assert "for module in enforce.py ctl.py" in text
+    assert 'installed_module "$module"' in text
+    assert 'systemctl restart fan-enforcer.service' in text
+    # Health must check the symlink TARGET, not just -L existence: a link to
+    # /opt is stale once the checkout has moved on.
+    assert 'readlink -f "$cli_link"' in text
+    assert 'readlink -f "$GUI_LINK"' in text
+    assert "installed CLI module matches the working copy" in text
+
+
+def test_uninstaller_removes_user_local_aliases_and_backups():
+    text = (REPO / "scripts" / "uninstall.sh").read_text()
+    assert "for alias in fan fan-control fan-control-gui" in text
+    assert '.bak.*' in text, "timestamped backups accumulate across reinstalls"
+    assert "share/icons/hicolor/scalable/apps/fan-control.svg" in text
+
+
 def test_installer_guards_every_mutation_with_dry_run():
     text = INSTALL.read_text()
     assert "DRY_RUN" in text

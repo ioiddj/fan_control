@@ -6,8 +6,8 @@ no safety rules, no state list — because the last time a tray owned its own
 logic it grew a slider that moved nothing and nobody could tell why.
 
 Threading rule: every hardware read happens on a worker thread. The GTK main
-loop only ever receives finished values. A synchronous sysfs or subprocess read
-in a tick handler is what makes a panel feel like it is stuttering.
+loop only ever receives finished values. A synchronous sysfs or D-Bus read in
+a tick handler is what makes a panel feel like it is stuttering.
 
 Run:
     python3 -m fan_control.gui.surface
@@ -15,45 +15,33 @@ Run:
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
-from fan_control import states, surface  # noqa: E402
+from fan_control import clock_client, config, states, surface  # noqa: E402
 from fan_control.gui import GuiUnavailableError
+from fan_control.gui import thermal_page
+from fan_control.gui.async_util import DaemonExecutor, run_idle_once
 from fan_control.gui.runtime import ensure_gtk3
+from fan_control.gui.thermal_page import ThermalView
 from fan_control.gui.tray_icon import TrayIcon
 from fan_control.states import FanState  # noqa: E402
 
 Gtk, Gdk, GLib, _Gio = ensure_gtk3()
 
 
-def _root() -> str:
-    return str(Path(__file__).resolve().parent.parent.parent)
-
-
-#: Fixed argv for the privileged status read. Deliberately not a shell string:
-#: nothing here is ever interpolated into a command line.
-THERMAL_STATUS_CMD = [
-    "sudo", "-n", "env", f"PYTHONPATH={_root()}",
-    "/usr/bin/python3", "-m", "fan_control.thermal_guard", "--status",
-]
-#: The thermal guard status is a privileged subprocess reading slowly-changing
-#: values. Polling it on the fan cadence would spawn sudo every two seconds, so
-#: it has its own much slower clock and is cached in between.
+#: Thermal state now comes from the privileged D-Bus service via clock_client,
+#: not a sudo subprocess. The guard's own state file is read directly for detail
+#: (a file read, no elevated process) on the fast clock; the D-Bus surface list,
+#: history and the event-log tail ride the slow one.
 THERMAL_POLL_SECONDS = 15.0
-THERMAL_STATE_PATH = Path("/tmp/thermal_guard_state.json")  # noqa: S108 - shared daemon state path (thermal_guard.STATE_PATH)
-
-THERMAL_RESTORE_CMD = [
-    "sudo", "-n", "env", f"PYTHONPATH={_root()}",
-    "/usr/bin/python3", "-m", "fan_control.thermal_guard", "--restore",
-]
+#: UI display settings change rarely; read them in the sampler, not every repaint.
+UI_SETTINGS_POLL_SECONDS = 5.0
 
 
 def _have_display() -> bool:
@@ -72,9 +60,12 @@ class SurfaceApp:
         # Injectable so a test can take the single-instance lock in a temp dir
         # instead of fighting the running surface for the real one.
         self._lock_path = lock_path
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fan-sample")
+        self._pool = DaemonExecutor(thread_name="fan-sample")
         self._window: Any = None
         self._tray: TrayIcon | None = None
+        self._menu: Any = None
+        self._menu_rows: dict[str, Any] = {}
+        self._menu_signature: tuple[str, ...] | None = None
         self._timer: Optional[int] = None
         self._status_labels: dict[str, Any] = {}
         self._state_buttons: dict[tuple[int, Any], Any] = {}
@@ -84,45 +75,143 @@ class SurfaceApp:
         self._sensor_rows: dict[str, tuple[Any, Any]] = {}
         self._fan_sliders: dict[int, tuple[Any, Any, tuple[FanState, ...]]] = {}
         self._sliders_updating: bool = False
-        self._thermal_cache = ""
+        self._thermal_cache: ThermalView | None = None
         self._thermal_at = 0.0
+        #: Set by a control action so the next sample re-reads the D-Bus
+        #: surface list instead of showing the pre-click value for 15 s.
+        self._thermal_refresh = False
+        self._thermal_page_obj: thermal_page.ThermalPage | None = None
+        self._ui_settings_cache: dict[str, Any] = {}
+        self._ui_settings_at = 0.0
         self._lock: Any = None
         self._busy = threading.Lock()
+        self._idle_sources: set[int] = set()
         self._pending = False
+        self._sampling = False
         self._built = False
         self._pool_shutdown = False
 
     # ── tray ────────────────────────────────────────────────────────────────
 
-    def _build_menu(self) -> Any:
+    def _schedule_idle(self, callback: Any, *args: Any) -> int:
+        """Track one-shot UI work so shutdown can cancel queued callbacks."""
+        holder: dict[str, int] = {}
+
+        def once() -> bool:
+            with self._busy:
+                source = holder.get("id")
+                if source is not None:
+                    self._idle_sources.discard(source)
+                shutting_down = self._pool_shutdown
+            if shutting_down:
+                return False
+            callback(*args)
+            return False
+
+        with self._busy:
+            if self._pool_shutdown:
+                return 0
+            source = run_idle_once(once)
+            holder["id"] = source
+            self._idle_sources.add(source)
+            return source
+
+    @staticmethod
+    def _menu_item_label(item: surface.MenuItem) -> str:
+        return "✓ " + item.label if item.checked else item.label
+
+    def _new_menu(self, model: list[surface.MenuItem]) -> Any:
         menu = Gtk.Menu()
-        for item in self.ctl.menu_model():
+        self._menu_rows = {}
+        for item in model:
             if item.kind is surface.ActionKind.PROFILE and not item.enabled:
                 continue
-            if item.kind is surface.ActionKind.COMMAND and not item.enabled:
-                row = Gtk.MenuItem(label=item.label)
-                row.set_sensitive(False)
-            else:
-                label = item.label
-                if item.checked:
-                    label = "✓ " + label
-                row = Gtk.MenuItem(label=label)
+            row = Gtk.MenuItem(label=self._menu_item_label(item))
+            row.set_sensitive(item.enabled)
             if item.accelerator:
                 row.set_tooltip_text(f"{item.label}  ({item.accelerator})")
             row.connect("activate", self._on_activate, item.id)
+            row._fc_menu_item = (
+                item.label, item.enabled, item.checked, item.accelerator,
+            )
             menu.append(row)
+            self._menu_rows[item.id] = row
         menu.show_all()
+        menu.connect("show", lambda *_: self._refresh_menu())
+        self._menu_signature = tuple(self._menu_rows)
         return menu
 
+    def _build_menu(self) -> Any:
+        """Build once, then update row text/state in place.
+
+        Replacing the Gtk.Menu after every fan action destroys every row and
+        forces the panel backend to rebuild its menu proxy. RPM and checkmark
+        changes are just label updates on the existing rows.
+        """
+        model = self.ctl.menu_model()
+        visible_ids = tuple(
+            item.id for item in model
+            if not (item.kind is surface.ActionKind.PROFILE and not item.enabled)
+        )
+        if self._menu is None or visible_ids != self._menu_signature:
+            self._menu = self._new_menu(model)
+            return self._menu
+
+        by_id = {item.id: item for item in model}
+        for item_id, row in self._menu_rows.items():
+            item = by_id[item_id]
+            rendered = (item.label, item.enabled, item.checked, item.accelerator)
+            if getattr(row, "_fc_menu_item", None) == rendered:
+                continue
+            row.get_child().set_label(self._menu_item_label(item))
+            row.set_sensitive(item.enabled)
+            tooltip = f"{item.label}  ({item.accelerator})" if item.accelerator else None
+            row.set_tooltip_text(tooltip)
+            row._fc_menu_item = rendered
+        return self._menu
+
     def _refresh_menu(self) -> None:
-        if self._tray is None:
+        if self._tray is None or self._pool_shutdown:
             return
-        self._tray.set_menu(self._build_menu())
+        menu = self._build_menu()
+        if self._tray._menu is not menu:
+            self._tray.set_menu(menu)
 
     def _set_tooltip(self, text: str) -> None:
         if self._tray is None:
             return
+        if getattr(self, "_last_tooltip", None) == text:
+            return
         self._tray.set_tooltip(text)
+        self._last_tooltip = text
+
+    def _read_ui_settings(self, force: bool = False) -> dict[str, Any]:
+        """Cache display settings on a slow clock; never parse JSON per repaint."""
+        now = time.monotonic()
+        if (force or not self._ui_settings_cache
+                or now - self._ui_settings_at >= UI_SETTINGS_POLL_SECONDS):
+            self._ui_settings_cache = config.load_ui_settings()
+            self._ui_settings_at = now
+        return self._ui_settings_cache
+
+    def _tray_temperature_label(self, snap: surface.Snapshot) -> str:
+        from fan_control.label_format import format_tray_temperature
+
+        settings = self._read_ui_settings()
+        return format_tray_temperature(
+            snap.package_temp_c,
+            show=bool(settings.get("tray_show_temperature", True)),
+            unit=str(settings.get("tray_temperature_unit", "c")),
+        )
+
+    def _apply_tray_label(self, snap: surface.Snapshot) -> None:
+        if self._tray is None:
+            return
+        text = self._tray_temperature_label(snap)
+        if getattr(self, "_last_tray_label", None) == text:
+            return
+        self._tray.set_label(text)
+        self._last_tray_label = text
 
     def _on_activate(self, _widget: Any, item_id: str) -> None:
         try:
@@ -134,13 +223,19 @@ class SurfaceApp:
                 self.ctl.toggle_gpu()
             elif item_id == "panel":
                 self._show_window()
+            elif item_id == "toggle-temp-label":
+                current = bool(config.get_ui_setting("tray_show_temperature", True))
+                config.set_ui_setting("tray_show_temperature", not current)
+                self._read_ui_settings(force=True)
+                self._apply_tray_label(self.ctl.snapshot())
             elif item_id == "help":
                 self._open_manual()
             elif item_id == "quit":
                 self._quit()
         except surface.SurfaceError as exc:
             self._notify(str(exc))
-        self._refresh_menu()
+        if item_id not in {"panel", "help", "quit"}:
+            self._refresh_menu()
 
     # ── window ──────────────────────────────────────────────────────────────
 
@@ -205,7 +300,9 @@ class SurfaceApp:
                 _scale, adjustment, choices = item
                 state = getattr(snap, "desired", {}).get(index)
                 if state in choices:
-                    adjustment.set_value(float(choices.index(state)))
+                    value = float(choices.index(state))
+                    if abs(adjustment.get_value() - value) > 1e-6:
+                        adjustment.set_value(value)
         finally:
             self._sliders_updating = False
 
@@ -595,68 +692,142 @@ class SurfaceApp:
             try:
                 action()
             except surface.SurfaceError as exc:
-                GLib.idle_add(self._notify, str(exc))
-            GLib.idle_add(self._refresh_menu)
-            GLib.idle_add(self._apply_snapshot, self.ctl.snapshot(force=True))
+                self._schedule_idle(self._notify, str(exc))
+            snap = self.ctl.snapshot(force=True)
+            settings = self._read_ui_settings()
+            thermal = self._thermal_view()
+            self._schedule_idle(self._refresh_menu)
+            self._schedule_idle(self._apply_snapshot, snap, thermal, settings)
         self._pool.submit(work)
 
     # ── thermal ─────────────────────────────────────────────────────────────
 
     def _thermal_page(self) -> Any:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_border_width(12)
-        readout = Gtk.Label(label="Reading thermal guard…")
-        readout.set_xalign(0)
-        readout.set_line_wrap(True)
-        self._status_labels["thermal"] = readout
-        box.pack_start(readout, False, False, 0)
-
-        btn = Gtk.Button(label="Restore full clocks now")
-        btn.connect("clicked", self._on_restore_clocks)
-        box.pack_start(btn, False, False, 0)
-
-        note = Gtk.Label(
-            label="The guard throttles clocks as temperature rises. It runs as "
-                  "a separate service and keeps working when this window is closed."
+        page = thermal_page.ThermalPage(
+            on_guard_toggle=self._on_guard_toggle,
+            on_restore_clocks=self._on_restore_clocks,
+            on_undo=self._on_undo_clock,
+            on_manual_set=self._on_manual_set,
         )
-        note.set_xalign(0)
-        note.set_line_wrap(True)
-        note.get_style_context().add_class("dim-label")
-        box.pack_start(note, False, False, 0)
-        return box
+        self._thermal_page_obj = page
+        return page.build()
 
-    def _on_restore_clocks(self, _b: Any) -> None:
+    # ── thermal controls ────────────────────────────────────────────────────
+
+    def _thermal_action(self, run: Any, describe: Any) -> None:
+        """Run one privileged clock action and report it on the tab itself.
+
+        The result lands in the tab's inline status line rather than a modal
+        ``Gtk.MessageDialog``: ``dialog.run()`` blocks the main loop until
+        someone clicks it, which is exactly wrong for a control surface that
+        keeps receiving samples, and it cannot be asserted on in a test.
+
+        ``describe`` turns the service's reply into ``(message, ok)``.
+        """
+        page = self._thermal_page_obj
+
         def work() -> None:
-            proc = subprocess.run(THERMAL_RESTORE_CMD, capture_output=True,
-                                  text=True, timeout=15)
-            GLib.idle_add(self._notify,
-                          "Clocks restored" if proc.returncode == 0
-                          else f"restore failed: {proc.stderr.strip()[:120]}")
+            error = False
+            try:
+                msg, ok = describe(run())
+                error = not ok
+            except clock_client.ClockServiceUnavailable as exc:
+                msg, error = f"clock service unavailable: {exc}", True
+            except (OSError, ValueError) as exc:
+                msg, error = str(exc), True
+            # Re-read on the next sample so the panel shows what was actually
+            # written instead of the value it held before the click.
+            self._thermal_refresh = True
+            if page is not None:
+                self._schedule_idle(page.set_feedback, str(msg)[:240], error)
+
         self._pool.submit(work)
 
-    def _thermal_status(self, force: bool = False) -> str:
-        """Privileged status read, cached on its own slow clock."""
-        if not force and self._thermal_cache and \
-                (time.monotonic() - self._thermal_at) < THERMAL_POLL_SECONDS:
-            return self._thermal_cache
-        self._thermal_at = time.monotonic()
-        self._thermal_cache = self._read_thermal_status()
-        return self._thermal_cache
+    @staticmethod
+    def _set_result(result: Any, success: str) -> tuple[str, bool]:
+        """``(message, ok)`` for one reply from the clock service."""
+        if isinstance(result, dict):
+            if result.get("ok"):
+                return success, True
+            return str(result.get("error") or result) or success, False
+        if isinstance(result, list):
+            failed = [r for r in result if isinstance(r, dict) and not r.get("ok")]
+            if not failed:
+                return success, True
+            return f"failed: {str(failed[0])[:160]}", False
+        return success, True
 
-    def _read_thermal_status(self) -> str:
-        try:
-            if not THERMAL_STATE_PATH.exists():
-                return "thermal guard not running"
-            data = json.loads(THERMAL_STATE_PATH.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
-            return f"thermal guard status unavailable: {exc}"
-        level = data.get("level", "?")
-        actions = data.get("actions") or {}
-        return (
-            f"Level {level}   package {data.get('pkg_c')}°C   gpu {data.get('gpu_c')}°C\n"
-            f"CPU max_perf {actions.get('max_perf')}%   turbo off: "
-            f"{bool(actions.get('no_turbo'))}   applied ok: {data.get('apply_ok')}"
+    def _on_guard_toggle(self) -> None:
+        page = self._thermal_page_obj
+        # The button is a service switch: take its target from the service's
+        # reported state, which is also what the button's label follows.
+        enabled = (
+            page.view.surface_value("guard.service") == "enabled"
+            if page is not None else False
         )
+        target = "disabled" if enabled else "enabled"
+        verb = "stopped" if enabled else "started"
+
+        self._thermal_action(
+            lambda: clock_client.set_surface("guard.service", target),
+            lambda result: self._set_result(
+                result,
+                f"thermal-guard.service {verb} — it will stay {target} across a reboot",
+            ),
+        )
+
+    def _on_restore_clocks(self) -> None:
+        self._thermal_action(
+            clock_client.restore,
+            lambda results: self._set_result(results, "Clocks restored to stock"),
+        )
+
+    def _on_undo_clock(self) -> None:
+        def describe(result: Any) -> tuple[str, bool]:
+            if isinstance(result, dict) and result.get("ok"):
+                return (
+                    f"Undid {result.get('key')}: "
+                    f"{result.get('new')} → {result.get('old')}",
+                    True,
+                )
+            return self._set_result(result, "nothing to undo")
+
+        self._thermal_action(clock_client.undo, describe)
+
+    def _on_manual_set(self, key: str, value: str) -> None:
+        self._thermal_action(
+            lambda: clock_client.set_surface(key, value),
+            lambda result: self._set_result(result, f"{key} set to {value}"),
+        )
+
+    def _thermal_view(self) -> ThermalView | None:
+        """Read the guard and clock surfaces on the worker thread.
+
+        The state file is a two-line JSON rewrite every sample, so it rides
+        the fast clock: level, temperatures and the hold countdown have to
+        move while the operator watches. The D-Bus surface list, the history
+        that powers Undo, and the log tail are expensive and change slowly,
+        so they ride :data:`THERMAL_POLL_SECONDS` — unless a control action
+        just ran, in which case the next sample re-reads them.
+        """
+        if self._window is None:
+            return None
+        now = time.monotonic()
+        full = (
+            self._thermal_cache is None
+            or self._thermal_refresh
+            or (now - self._thermal_at) >= THERMAL_POLL_SECONDS
+        )
+        if full:
+            self._thermal_at = now
+            self._thermal_refresh = False
+            self._thermal_cache = thermal_page.read_view()
+            return self._thermal_cache
+
+        # Fast path: only the guard's own state file changes within 15 s.
+        state, error = thermal_page.read_guard_state()
+        self._thermal_cache = replace(self._thermal_cache, state=state, state_error=error)
+        return self._thermal_cache
 
     # ── sensors ─────────────────────────────────────────────────────────────
 
@@ -705,33 +876,57 @@ class SurfaceApp:
     # ── the one sampler ─────────────────────────────────────────────────────
 
     def _tick(self) -> bool:
-        if self._pending:
+        if not self._built or self._pool_shutdown:
+            return False
+        if self._pending or self._sampling:
             return True
-        self._pending = True
+        self._sampling = True
 
         def work() -> None:
-            snap = self.ctl.snapshot(force=True)
-            thermal = (self._thermal_status()
-                       if self._window is not None else "")
-            GLib.idle_add(self._apply_snapshot, snap, thermal)
+            try:
+                snap = self.ctl.snapshot()
+                thermal = self._thermal_view()
+                settings = self._read_ui_settings()
+                self._schedule_idle(self._apply_snapshot, snap, thermal, settings)
+            except Exception:
+                self._schedule_idle(self._sampling_failed)
 
         self._pool.submit(work)
         return True
 
-    def _apply_snapshot(self, snap: surface.Snapshot, thermal: str = "") -> None:
-        self._pending = False
+    def _sampling_failed(self) -> None:
+        self._sampling = False
+
+    def _set_label_text(self, widget: Any, text: str) -> None:
+        if getattr(widget, "_last_text", None) == text:
+            return
+        widget.set_text(text)
+        widget._last_text = text
+
+    def _apply_snapshot(
+        self,
+        snap: surface.Snapshot,
+        thermal: ThermalView | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> None:
+        if settings is not None:
+            self._ui_settings_cache = settings
+            self._ui_settings_at = time.monotonic()
+        self._sampling = False
         self._set_tooltip(self.ctl.status_line(snap))
+        self._apply_tray_label(snap)
         for index in (1, 3):
             lbl = self._status_labels.get(f"fan{index}")
             fan = snap.fan(index)
             if lbl is not None and fan is not None:
                 lo, hi = fan.target_band
-                lbl.set_text(
+                self._set_label_text(
+                    lbl,
                     f"{fan.display_rpm}   ·   {fan.state_label}\n"
-                    f"expected for this state: {lo}-{hi} rpm"
+                    f"expected for this state: {lo}-{hi} rpm",
                 )
-        if thermal and "thermal" in self._status_labels:
-            self._status_labels["thermal"].set_text(thermal)
+        if thermal is not None and self._thermal_page_obj is not None:
+            self._thermal_page_obj.render(thermal)
         self._mark_active_states(snap)
         self._fill_sensors(snap)
         self._update_fan_sliders(snap)
@@ -747,10 +942,13 @@ class SurfaceApp:
         for (index, state), btn in self._state_buttons.items():
             ctx = btn.get_style_context()
             active = snap.desired.get(index) is state
+            if getattr(btn, "_last_active", None) == active:
+                continue
             if active:
                 ctx.add_class("suggested-action")
             else:
                 ctx.remove_class("suggested-action")
+            btn._last_active = active
 
     def _fill_sensors(self, snap: surface.Snapshot) -> None:
         sensors_list = getattr(self, "_sensors_list", None)
@@ -758,25 +956,33 @@ class SurfaceApp:
             return
         temps = snap.temperatures
         seen = set()
+        changed = False
         for name, value in sorted(temps.items()):
             seen.add(name)
             text = f"{name:<28} {value:.1f} °C"
             existing = self._sensor_rows.get(name)
             if existing is not None:
                 _row, label = existing
-                label.set_text(text)
+                if getattr(label, "_last_text", None) != text:
+                    label.set_text(text)
+                    label._last_text = text
+                    changed = True
                 continue
             row = Gtk.ListBoxRow()
             label = Gtk.Label(label=text)
+            label._last_text = text
             row.add(label)
             sensors_list.add(row)
             self._sensor_rows[name] = (row, label)
+            changed = True
         for name in list(self._sensor_rows):
             if name in seen:
                 continue
             row, _label = self._sensor_rows.pop(name)
             sensors_list.remove(row)
-        sensors_list.show_all()
+            changed = True
+        if changed:
+            sensors_list.show_all()
 
     # ── lifecycle ───────────────────────────────────────────────────────────
 
@@ -827,7 +1033,7 @@ class SurfaceApp:
         """
         if self._built:
             if show_panel:
-                GLib.idle_add(self._show_window)
+                self._schedule_idle(self._show_window)
             return True
         if Gtk is None:
             print("fan-control: GTK 3 is unavailable; install python3-gi gir1.2-gtk-3.0",
@@ -859,10 +1065,13 @@ class SurfaceApp:
         self._timer = GLib.timeout_add(
             int(surface.SAMPLE_SECONDS * 1000), self._tick
         )
-        GLib.idle_add(self._tick)
+        # _tick returns True because it is also the recurring timeout callback.
+        # The one-shot adapter must discard that value; passing _tick directly
+        # to idle_add used to spin the GTK main loop at idle priority.
+        self._schedule_idle(self._tick)
         self._built = True
         if show_panel:
-            GLib.idle_add(self._show_window)
+            self._schedule_idle(self._show_window)
         return True
 
     def run(self, show_panel: bool = False) -> int:
@@ -874,12 +1083,22 @@ class SurfaceApp:
 
     def shutdown(self) -> None:
         """Stop sampling, background work, and release the lock. Safe to call twice."""
-        if self._timer is not None:
-            GLib.source_remove(self._timer)
-            self._timer = None
-        if not self._pool_shutdown:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+        with self._busy:
             self._pool_shutdown = True
+            sources = list(self._idle_sources)
+            self._idle_sources.clear()
+        for source in sources:
+            try:
+                GLib.source_remove(source)
+            except Exception:
+                pass
+        if self._timer is not None:
+            try:
+                GLib.source_remove(self._timer)
+            except Exception:
+                pass
+            self._timer = None
+        self._pool.shutdown(wait=False, cancel_futures=True)
         if self._lock is not None:
             self._lock.close()
             self._lock = None

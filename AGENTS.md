@@ -1,8 +1,11 @@
 # AGENTS.md — fan_control
 
 Dell/Alienware m15 R2 fan control: TUI + GTK GUI + headless **fanctl**.
-**VCS:** fossil (`fan_control.fossil` in repo root). Green work = path-limited
-fossil commit in-session (see global AGENTS “Version control”).
+**VCS:** Git on `master` (primary since the 2026-11-20 migration). Green work =
+a git commit in-session; see CHG-025. `fan_control.fossil` and `.fslckout` are
+**preserved rollback-only** — do not `fossil commit` here, it would split history
+again. The `.venv*` directories are self-contained copies, not symlinks into
+`fan-control-pre-migration/`; rebuild with `scripts/dev-setup.sh` if missing.
 
 ## Layout
 
@@ -81,7 +84,7 @@ fanctl enforcer status|once|restart
 - Safety refuses CPU fan off (exit 3). Logs: `FANCTL_LOG` or
   `~/.config/fan_control/logs/fanctl.log`.
 
-## Gates before fossil commit
+## Gates before git commit
 
 **One command runs everything:**
 
@@ -135,11 +138,13 @@ GUI apps. Assert on behaviour in the suite. If a screenshot is genuinely needed,
 capture it under Xvfb and commit it.
 
 ```bash
-fossil commit -m "subject" -- path/to/file ...
+git add path/to/file ... && git commit -m "subject"
 ```
 
-**Fossil footgun:** open with `fossil open --force`, **never** `--empty`
-(unlinked checkout → commit fails with “open branch named trunk already exists”).
+**Fossil is rollback-only:** `fossil commit` is obsolete here (CHG-025). The old
+footgun matters only when inspecting the preserved checkout: open with
+`fossil open --force`, **never** `--empty` (unlinked checkout → commit fails with
+“open branch named trunk already exists”).
 
 ## Ignore (`.fossil-settings/ignore-glob`)
 

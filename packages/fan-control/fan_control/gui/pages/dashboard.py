@@ -163,7 +163,12 @@ def update_fan_card(card: Any, rpm: int, pwm: int, pwm_enable: int, pwm_max: int
     mode = mode_map.get(pwm_enable, "AUTO")
     viz.update(rpm=rpm, mode=mode, pwm=pwm, pwm_max=pwm_max)
 
-    # Update card CSS class
+    # Update card CSS class only when state changes to avoid style churn.
+    state_key = (pwm_enable, rpm == 0 and pwm == 0)
+    if getattr(card, "_fc_state_key", None) == state_key:
+        return
+    card._fc_state_key = state_key
+
     ctx = card.get_style_context()
     ctx.remove_class("fan-card-active")
     ctx.remove_class("fan-card-off")

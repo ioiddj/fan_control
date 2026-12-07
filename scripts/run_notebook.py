@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Execute a notebook in place and fail loudly on any error.
+"""Execute a notebook and fail loudly on any error.
 
 Run in the analysis venv (`.venv-sci`). Kept as a script rather than a shell
 one-liner so the gate has one obvious way to do this and so a cell that raises
 cannot be mistaken for a cell that merely printed a traceback.
+
+By default the executed notebook is written back in place. Pass ``--no-write``
+to execute without changing the file — that is what the check gate uses, so a
+green run never dirties the working tree with fresh cell outputs.
 """
 from __future__ import annotations
 
@@ -15,11 +19,13 @@ from nbclient import NotebookClient
 
 
 def main() -> int:
-    if len(sys.argv) < 3:
-        print("usage: run_notebook.py NOTEBOOK [WORKDIR]", file=sys.stderr)
+    args = [a for a in sys.argv[1:] if a != "--no-write"]
+    no_write = "--no-write" in sys.argv[1:]
+    if len(args) < 2:
+        print("usage: run_notebook.py [--no-write] NOTEBOOK WORKDIR", file=sys.stderr)
         return 2
-    nb_path = Path(sys.argv[1]).resolve()
-    workdir = Path(sys.argv[2]).resolve()
+    nb_path = Path(args[0]).resolve()
+    workdir = Path(args[1]).resolve()
     nb = nbformat.read(str(nb_path), as_version=4)
     # normalize() returns (changes, notebook) in this nbformat version, but has
     # returned the bare notebook in others. Select the NotebookNode, never by
@@ -37,7 +43,8 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - any failure is a gate failure
         print(f"notebook execution failed: {exc}", file=sys.stderr)
         return 1
-    nbformat.write(nb, str(nb_path))
+    if not no_write:
+        nbformat.write(nb, str(nb_path))
     return 0
 
 

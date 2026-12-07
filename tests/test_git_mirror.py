@@ -1,7 +1,10 @@
-"""Tests for the git-mirror script.
+"""Tests for the legacy git-mirror script.
 
-The mirror exists so people who use git can get this project without learning
-fossil. Two properties matter and are cheap to regress:
+Historical note: this helper exported fossil history to a git mirror back when
+Fossil was primary. Since the 2026-11-20 migration (CHG-025) git on `master` is
+primary and fossil is rollback-only, so this script is **not** part of the normal
+workflow — it is kept for rollback scenarios. Two properties matter and are
+cheap to regress:
 
 * It refuses to write a mirror inside the fossil checkout. A ``.git`` beside
   ``.fslckout`` is a dual-VCS tree, where history silently splits between the

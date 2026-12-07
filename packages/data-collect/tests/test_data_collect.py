@@ -191,6 +191,23 @@ def test_empty_cells_for_absent_sensors(tmp_path: Path, monkeypatch: pytest.Monk
     assert "definitely_not_a_source" not in row
 
 
+def test_camera_probe_runs_once_for_both_columns(monkeypatch: pytest.MonkeyPatch):
+    """ambient_lux and camera_present share one probe, not two ffmpeg spawns."""
+    calls: list[int] = []
+
+    def fake_probe():
+        calls.append(1)
+        return True, 42.0
+
+    monkeypatch.setattr(readers, "camera_probe", fake_probe)
+    row = readers.read_all(
+        ["camera_present", "ambient_lux"], Tier.FULL, audio_seconds=0.0
+    )
+    assert calls == [1], f"camera probed {len(calls)} times; expected one frame grab"
+    assert row["camera_present"] == "1"
+    assert row["ambient_lux"] == "42"
+
+
 def test_acoustic_features_delegate_to_reference():
     """A divergent reimplementation is how RMS ended up 1000x off once."""
     src = Path(readers.__file__).read_text()

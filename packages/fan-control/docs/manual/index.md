@@ -67,13 +67,22 @@ which is enough for day-to-day use without opening anything:
 - **GPU fan** — held off, or auto
 - **Profiles** — one-click presets
 - **Control Panel…** — opens the window
+- **Show temperature on panel** — checked toggle; shows/hides package temperature next to the tray icon
 - **Help / Manual…** — opens this document
 - **Quit** — closes the tray and window
+
+The tray icon can optionally show the current package temperature on the
+panel/taskbar (default: on), the same way a panel temperature applet does. When
+temperature is unavailable it shows `--°C` (or `--°F`).
 
 The first line of the menu is a live status: both fan speeds, the package
 temperature, and whether the system is actually being held. If it says
 **NOT HELD**, the background service is not running and your setting is not being
 enforced — see section 6.
+
+The display toggle is persisted in `~/.config/fan_control/ui.json` as
+`tray_show_temperature` (`true`/`false`). `tray_temperature_unit` (`"c"` or
+`"f"`) controls the tray label unit.
 
 ### Keyboard shortcuts
 
@@ -152,7 +161,7 @@ sudo systemctl restart fan-enforcer.service
 **The tray icon is gone.** It starts with your session. Restart it:
 
 ```bash
-fan-control --panel
+fan-control-gui --panel
 ```
 
 **Settings are not sticking.** There is exactly one source of truth:

@@ -204,3 +204,17 @@ def test_outlier_fraction_uses_robust_spread():
     s = pd.Series([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 50.0])
     assert fanlab.outlier_fraction(s) > 0.0
     assert fanlab.outlier_fraction(pd.Series([1.0] * 20)) == 0.0
+
+
+def test_band_peak_ratio_cached_floor_matches_default():
+    """Hoisting the median out of the band loop must not change the result.
+
+    ``defect_feature_frame`` computes the floor once per spectrum and passes it
+    to every band; the default (no floor) must produce the identical number.
+    """
+    spec, freqs = _spectrum([(3100.0, 4.0)], seed=7)
+    floor = float(np.median(spec))
+    for centre, width in ((3100.0, 0.05), (6200.0, 0.05), (1500.0, 0.1)):
+        assert fanlab.band_peak_ratio(spec, freqs, centre, width) == (
+            fanlab.band_peak_ratio(spec, freqs, centre, width, floor=floor)
+        )

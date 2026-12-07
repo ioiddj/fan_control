@@ -95,7 +95,7 @@ fi
 # not a result, and its claims are exactly the thing that goes stale silently.
 step "notebook executes (packages/fanlab/fan_study.ipynb)"
 if [ -x "$SCIVENV/bin/python" ] && "$SCIVENV/bin/python" -c "import nbclient" 2>/dev/null; then
-  if "$SCIVENV/bin/python" scripts/run_notebook.py \
+  if "$SCIVENV/bin/python" scripts/run_notebook.py --no-write \
        packages/fanlab/fan_study.ipynb "$REPO" >/dev/null 2>&1; then
     ok "notebook"
   else
@@ -130,7 +130,7 @@ fi
 # Autoflake and unused-import removal can delete an import that is only used
 # dynamically. A clean lint run is not proof the package still loads.
 step "import check"
-if /usr/bin/python3 scripts/check_imports.py --repo "$REPO" --venv "$VENV" --venv "$REPO/.venv"; then
+if /usr/bin/python3 scripts/check_imports.py --repo "$REPO" --venv "$VENV" --venv "$REPO/.venv" --venv "$SCIVENV"; then
   ok "imports"
 else
   fail "some modules do not import"

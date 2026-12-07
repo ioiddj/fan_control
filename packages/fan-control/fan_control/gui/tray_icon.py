@@ -128,6 +128,18 @@ class TrayIcon:
             with contextlib.suppress(Exception):
                 self._icon.set_title(text or "Fan Control")
 
+    def set_label(self, text: str) -> None:
+        """Show text next to the tray icon (XApp). No-op where unsupported."""
+        if self._icon is None:
+            return
+        if self.backend == "xapp":
+            with contextlib.suppress(Exception):
+                self._icon.set_label(text or "")
+        elif self.backend == "ayatana":
+            # AyatanaAppIndicator3 has set_label on newer versions; best effort.
+            with contextlib.suppress(Exception):
+                self._icon.set_label(text or "", "")
+
     def set_menu(self, menu: Any) -> None:
         self._menu = menu
         if self._icon is None:

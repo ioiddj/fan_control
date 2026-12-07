@@ -59,14 +59,29 @@ PYTHONPATH=packages/fan-control .venv-gui/bin/python -m fan_control.ctl triage
 
 - `FAN_CONTROL_DEBUG=1` enables verbose debug logging for fan-control modules that use the debug helper (stderr). `fanctl --debug ...` also enables it for CLI runs.
 - `fanctl` logs to `FANCTL_LOG` or `~/.config/fan_control/logs/fanctl.log`.
+- `.venv-gui/bin/python scripts/bench_gui.py --seconds 6` measures tray/menu and fan-animation overhead. It starts its own authenticated Xvfb server, injects a fake sampler, and never touches the live display or fan hardware.
 
 ## VCS and commit workflow
 
-- Primary VCS is **Fossil** (`fan_control.fossil`). Use path-limited commits after green gates:
+- Primary VCS is **Git** on `master`. Commit after green gates:
   - `./scripts/check.sh --quick` (or `./scripts/check.sh`)
-  - `fossil commit -m "..." -- path/to/file ...`
-- Open checkout with `fossil open --force` (not `--empty`).
-- Keep `.git` out of the Fossil checkout; git mirror/worktrees live elsewhere.
+  - `git add path/to/file ... && git commit -m "..."`
+- **Fossil is preserved rollback-only.** `fan_control.fossil` and `.fslckout`
+  are kept so the old history and a full restore path remain available, but
+  **do not commit to fossil** — that would split history between the two
+  systems again. The legacy `fossil open --force` footgun (never `--empty`) is
+  recorded in `AGENTS.md` only for rollback work.
+- The pre-migration git history lives on `pre-fossil-migration/*` branches.
+- `scripts/git-mirror.sh` is a legacy fossil-export helper, not part of the
+  normal workflow.
+
+### Venv caveat (post-migration)
+
+`.venv`, `.venv-gui` and `.venv-sci` are self-contained local directories. They
+were briefly symlinks into `fan-control-pre-migration/` immediately after the
+fossil→git migration; they were materialized as real copies. Do not depend on
+`fan-control-pre-migration/` for day-to-day work — run `scripts/dev-setup.sh` to
+rebuild an environment if a venv is missing or becomes a symlink.
 
 ## Safety
 

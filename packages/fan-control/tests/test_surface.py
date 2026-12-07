@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from fan_control import hardware, intent, states, surface
+from fan_control import config, hardware, intent, label_format, states, surface
 from fan_control.states import FanState
 
 
@@ -54,6 +54,7 @@ def ctl(tmp_path, monkeypatch):
         return fake_state()
 
     monkeypatch.setattr(surface, "_enforcer_state", lambda: {"active": "active"})
+    monkeypatch.setattr(config, "UI_SETTINGS_FILE", tmp_path / "ui.json")
     c = surface.SurfaceController(
         sampler=sampler, clock=clock, intent_path=tmp_path / "desired.json"
     )
@@ -178,7 +179,8 @@ def test_menu_offers_exactly_the_states_the_hardware_has(ctl):
 def test_menu_checks_the_state_that_is_actually_recorded(ctl):
     ctl.set_state(1, FanState.LOW)
     checked = [m.id for m in ctl.menu_model() if m.checked]
-    assert checked == ["cpu-low"]
+    assert "cpu-low" in checked
+    assert all(m.startswith("cpu-") or m == "toggle-temp-label" for m in checked)
 
 
 def test_every_cpu_state_carries_its_measured_detail(ctl):
@@ -190,6 +192,57 @@ def test_every_cpu_state_carries_its_measured_detail(ctl):
 def test_menu_has_panel_help_and_quit(ctl):
     ids = {m.id for m in ctl.menu_model()}
     assert {"panel", "help", "quit"} <= ids
+
+
+def test_menu_has_optional_temperature_display_toggle(ctl):
+    item = next(m for m in ctl.menu_model() if m.id == "toggle-temp-label")
+    assert item.checked is True
+    assert item.kind is surface.ActionKind.COMMAND
+    config.set_ui_setting("tray_show_temperature", False)
+    item = next(m for m in ctl.menu_model() if m.id == "toggle-temp-label")
+    assert item.checked is False
+
+
+def test_tray_temperature_label_formatting_edge_cases():
+    fmt = label_format.format_tray_temperature
+    assert fmt(55.4, show=True, unit="c") == "55°C"
+    assert fmt(55.5, show=True, unit="f") == "132°F"
+    assert fmt(None, show=True, unit="c") == "--°C"
+    assert fmt(None, show=True, unit="f") == "--°F"
+    assert fmt(55.0, show=False, unit="c") == ""
+
+
+def test_tray_temperature_settings_persist_across_reload(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "UI_SETTINGS_FILE", tmp_path / "ui.json")
+    assert config.get_ui_setting("tray_show_temperature", True) is True
+    config.set_ui_setting("tray_show_temperature", False)
+    config.set_ui_setting("tray_temperature_unit", "f")
+    # "Reload": fresh reads from disk, no in-memory cache.
+    assert config.load_ui_settings()["tray_show_temperature"] is False
+    assert config.get_ui_setting("tray_temperature_unit", "c") == "f"
+
+
+def test_gui_app_tray_label_path_updates_and_handles_unavailable(tmp_path, monkeypatch):
+    """Full GUI app path: _update_tray_label formats and sets tray label."""
+    from types import SimpleNamespace
+
+    from fan_control.gui.app import FanControlGui
+
+    monkeypatch.setattr(config, "UI_SETTINGS_FILE", tmp_path / "ui.json")
+    labels: list[str] = []
+    fake = SimpleNamespace(_tray_icon=SimpleNamespace(set_label=lambda t: labels.append(t)))
+    hw = SimpleNamespace(temperatures={"coretemp/Package id 0": 71.6})
+
+    FanControlGui._update_tray_label(fake, hw)
+    assert labels == ["72°C"]
+
+    hw.temperatures = {}
+    FanControlGui._update_tray_label(fake, hw)
+    assert labels[-1] == "--°C"
+
+    config.set_ui_setting("tray_show_temperature", False)
+    FanControlGui._update_tray_label(fake, hw)
+    assert labels[-1] == ""
 
 
 def test_gpu_row_states_the_cost_of_holding_it_off(ctl):
@@ -288,6 +341,40 @@ def test_refresh_forces_an_enforcer_reread(ctl, monkeypatch):
 
 def test_sampling_and_enforcer_polling_have_separate_cadences(ctl):
     assert surface.ENFORCER_POLL_SECONDS > surface.SAMPLE_SECONDS
+
+
+# ── _enforcer_state: the systemctl contract, over D-Bus ──────────────────────
+
+@pytest.mark.parametrize("raw", ["active", "inactive", "activating", "failed", "unknown"])
+def test_enforcer_state_passes_raw_active_state_through(monkeypatch, raw):
+    """systemctl printed ActiveState verbatim; the D-Bus read must not fold it."""
+    monkeypatch.setattr(surface.clock_interop, "systemd_active_state", lambda _n: raw)
+    assert surface._enforcer_state() == {"active": raw}
+
+
+def test_enforcer_state_unavailable_matches_systemctl_empty_output(monkeypatch):
+    monkeypatch.setattr(
+        surface.clock_interop, "systemd_active_state", lambda _n: "unavailable"
+    )
+    assert surface._enforcer_state() == {"active": None}
+
+
+def test_enforcer_state_bus_exception_is_soft_failure(monkeypatch):
+    def boom(_name):
+        raise RuntimeError("bus is gone")
+
+    monkeypatch.setattr(surface.clock_interop, "systemd_active_state", boom)
+    assert surface._enforcer_state() == {"active": None}
+
+
+def test_enforcer_state_logs_fallback_and_never_raises(monkeypatch):
+    seen = []
+    monkeypatch.setattr(surface, "debug", lambda msg, *a: seen.append(msg))
+    monkeypatch.setattr(
+        surface.clock_interop, "systemd_active_state", lambda _n: "unavailable"
+    )
+    assert surface._enforcer_state() == {"active": None}
+    assert seen and "unavailable" in seen[0]
 
 
 # ── single instance ─────────────────────────────────────────────────────────

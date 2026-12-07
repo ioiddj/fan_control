@@ -13,18 +13,28 @@ set -Eeuo pipefail
 
 LIB_DIR="/usr/local/lib/fan-control"
 UNIT="/etc/systemd/system/fan-enforcer.service"
+THERMAL_GUARD_UNIT="/etc/systemd/system/thermal-guard.service"
+CLOCK_DBUS_UNIT="/etc/systemd/system/fan-clock-dbus.service"
+CLOCK_DBUS_CONF="/etc/dbus-1/system.d/org.fancontrol.ClockSurfaces.conf"
+CLOCK_DBUS_ACTIVATION="/usr/share/dbus-1/system-services/org.fancontrol.ClockSurfaces.service"
 STATE_DIR="/etc/fan-control"
 STATE_FILE="$STATE_DIR/desired.json"
 UDEV_RULE="/etc/udev/rules.d/60-fan-control.rules"
 UDEV_LEGACY="/etc/udev/rules.d/95-fan-control.rules"
 SUDOERS="/etc/sudoers.d/fan-control-modprobe"
 MANIFEST="/var/lib/fan-control/install-manifest"
+CLI_LINK="/usr/local/bin/fanctl"
+FAN_LINK="/usr/local/bin/fan"
+FAN_CONTROL_LINK="/usr/local/bin/fan-control"
+GUI_LINK="/usr/local/bin/fan-control-gui"
 CONTROLLING_USER="${SUDO_USER:-${USER:-user}}"
 # Resolve the controlling user's home explicitly: under sudo $HOME is /root, so
 # deriving the autostart path from it would target root's session.
 TARGET_HOME="$(getent passwd "$CONTROLLING_USER" | cut -d: -f6)"
 [ -n "$TARGET_HOME" ] || TARGET_HOME="$HOME"
 AUTOSTART="$TARGET_HOME/.config/autostart/fan-control.desktop"
+MENU_ENTRY="$TARGET_HOME/.local/share/applications/fan-control.desktop"
+DESKTOP_SHORTCUT="$TARGET_HOME/Desktop/fan-control.desktop"
 
 DRY_RUN=0
 PURGE_INTENT=0
@@ -73,17 +83,59 @@ fi
 
 if command -v systemctl >/dev/null 2>&1; then
   run systemctl disable --now fan-enforcer.service
+  run systemctl disable --now thermal-guard.service
+  run systemctl disable --now fan-clock-dbus.service
 fi
 run rm -f "$UNIT"
+run rm -f "$THERMAL_GUARD_UNIT"
+run rm -f "$CLOCK_DBUS_UNIT"
+run rm -f "$CLOCK_DBUS_CONF"
+run rm -f "$CLOCK_DBUS_ACTIVATION"
 run rm -rf "$LIB_DIR"
 run rm -f "$UDEV_RULE"
 run rm -f "$UDEV_LEGACY"
 run rm -f "$SUDOERS"
 run rm -f "$MANIFEST"
+run rm -f "$CLI_LINK"
+run rm -f "$FAN_LINK"
+run rm -f "$FAN_CONTROL_LINK"
+run rm -f "$GUI_LINK"
 run rm -f "$AUTOSTART"
+run rm -f "$MENU_ENTRY"
+run rm -f "$DESKTOP_SHORTCUT"
+
+# User-local aliases created by early CHG-028 smoke tests (before the system
+# links existed) would shadow the system links after a future reinstall.
+for alias in fan fan-control fan-control-gui; do
+  alias_path="$TARGET_HOME/.local/bin/$alias"
+  [ -L "$alias_path" ] && run rm -f "$alias_path"
+done
+# Installed icon copies; leaving them is harmless but they are ours to remove.
+run rm -f "$TARGET_HOME/.local/share/icons/hicolor/scalable/apps/fan-control.svg"
+run rm -f "$TARGET_HOME/.local/share/icons/hicolor/scalable/status/fan-control.svg"
+# Timestamped backups from backup() accumulate across reinstalls. Only the
+# fan-control ones are in scope; the glob is quoted so an empty match is literal
+# and the -e guard skips it.
+for bak in "$UNIT".bak.* "$UDEV_RULE".bak.* "$CLI_LINK".bak.* \
+           "$FAN_LINK".bak.* "$FAN_CONTROL_LINK".bak.* "$GUI_LINK".bak.*; do
+  [ -e "$bak" ] && run rm -f "$bak"
+done
 
 if command -v udevadm >/dev/null 2>&1; then
   run udevadm control --reload
+fi
+# Reload D-Bus config without restarting the daemon on a live desktop.
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "DRY-RUN  would reload D-Bus config"
+else
+  if command -v busctl >/dev/null 2>&1; then
+    busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 \
+      || log "WARNING: D-Bus ReloadConfig failed"
+  elif command -v gdbus >/dev/null 2>&1; then
+    gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 \
+      || log "WARNING: D-Bus ReloadConfig failed"
+  fi
 fi
 if command -v systemctl >/dev/null 2>&1; then
   run systemctl daemon-reload

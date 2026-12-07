@@ -23,7 +23,7 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 STATE_PATH = Path("/tmp/thermal_guard_state.json")
@@ -167,7 +167,19 @@ def read_dell_cpu_gpu_c() -> tuple[float | None, float | None]:
     return _read_temp(cpu_p), _read_temp(gpu_p)
 
 
-def read_nvidia_c() -> float | None:
+_NVIDIA_TEMP_CACHE: tuple[float, float | None] | None = None
+_NVIDIA_TEMP_TTL = 5.0
+
+
+def read_nvidia_c(force: bool = False) -> float | None:
+    global _NVIDIA_TEMP_CACHE
+    now = time.monotonic()
+    if (
+        not force
+        and _NVIDIA_TEMP_CACHE is not None
+        and (now - _NVIDIA_TEMP_CACHE[0]) < _NVIDIA_TEMP_TTL
+    ):
+        return _NVIDIA_TEMP_CACHE[1]
     try:
         out = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
@@ -175,9 +187,11 @@ def read_nvidia_c() -> float | None:
             timeout=3,
             stderr=subprocess.DEVNULL,
         )
-        return float(out.strip().splitlines()[0])
+        value = float(out.strip().splitlines()[0])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
+        value = None
+    _NVIDIA_TEMP_CACHE = (now, value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -228,6 +242,8 @@ class ThermalGuard:
     applied: dict | None = None
     sample_interval: float = 2.0
     _gpu_clocks_reset: bool = False
+    _last_gpu_apply: tuple | None = None
+    _last_gpu_apply_at: float = 0.0
 
     def sample_temps(self) -> tuple[float, float | None]:
         pkg = read_package_c()
@@ -243,9 +259,14 @@ class ThermalGuard:
             gpu = nv if gpu is None else max(gpu, nv)
         return pkg, gpu
 
-    def evaluate(self, now: float | None = None) -> int:
+    def evaluate(self, now: float | None = None, pkg: float | None = None, gpu: float | None = None) -> int:
         now = time.monotonic() if now is None else now
-        pkg, gpu = self.sample_temps()
+        if pkg is None or gpu is None:
+            sampled_pkg, sampled_gpu = self.sample_temps()
+            if pkg is None:
+                pkg = sampled_pkg
+            if gpu is None:
+                gpu = sampled_gpu
         target = level_for_temps(pkg, gpu, self.th)
 
         if target > self.level:
@@ -274,10 +295,14 @@ class ThermalGuard:
 
     def apply(self) -> bool:
         action = LEVEL_ACTIONS[self.level]
-        if self.applied == action and self.level > 0:
-            # still re-assert each tick (EC/OS may reset)
-            pass
         ok = True
+        # These two knobs are deliberately rewritten every tick, unlike the
+        # GPU path: intel_pstate writes are cheap sysfs, and tight reassertion
+        # is what keeps this guard's throttle policy in force if thermald or a
+        # GUI clock action changes no_turbo/max_perf between ticks. Do NOT
+        # dedupe these the way the EC enforcer does — EC state is sticky, but
+        # a throttle knob that is briefly reset on a hot machine is a safety
+        # regression, not a CPU win worth having (2 writes/2s ≈ 0).
         ok = _write_int(INTEL_PSTATE / "max_perf_pct", action["max_perf"]) and ok
         ok = _write_int(INTEL_PSTATE / "no_turbo", action["no_turbo"]) and ok
         ok = self._apply_gpu(action) and ok
@@ -293,6 +318,15 @@ class ThermalGuard:
             if self.level <= 1 and getattr(self, "_gpu_clocks_reset", False) is False:
                 self._nvidia(["-rgc"])
                 self._gpu_clocks_reset = True
+                self._last_gpu_apply = None
+                self._last_gpu_apply_at = time.monotonic()
+            return True
+
+        gpu_sig = (pct, frac)
+        now = time.monotonic()
+        # GPU power/clock subprocesses are expensive; reassert only when the
+        # policy changes or periodically in case the driver resets state.
+        if gpu_sig == self._last_gpu_apply and (now - self._last_gpu_apply_at) < 30.0:
             return True
         self._gpu_clocks_reset = False
         if frac is not None:
@@ -300,6 +334,8 @@ class ThermalGuard:
         if pct is not None:
             # Lock graphics clocks to pct% of current max (driver units MHz)
             self._nvidia_clock_pct(pct)
+        self._last_gpu_apply = gpu_sig
+        self._last_gpu_apply_at = now
         return True
 
     @staticmethod
@@ -359,6 +395,10 @@ class ThermalGuard:
             "gpu_c": None if gpu is None else round(gpu, 1),
             "actions": LEVEL_ACTIONS[self.level],
             "cool_since": self.cool_since,
+            # The thresholds *this* guard is running with, so a unit started
+            # with --warn/--hot/--crit is described by the panel with the
+            # numbers it actually enforces rather than the defaults.
+            "thresholds": asdict(self.th),
         }
 
     def restore_full(self) -> None:
@@ -409,7 +449,7 @@ def run_loop(guard: ThermalGuard) -> None:
     last_throttle: tuple[int | None, int | None] = (None, None)
     while True:
         pkg, gpu = guard.sample_temps()
-        level = guard.evaluate()
+        level = guard.evaluate(pkg=pkg, gpu=gpu)
         ok = guard.apply()
         snap = guard.snapshot(pkg, gpu)
         snap["apply_ok"] = ok
@@ -473,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     guard = ThermalGuard(th=th, sample_interval=args.interval)
     if args.once:
         pkg, gpu = guard.sample_temps()
-        guard.evaluate()
+        guard.evaluate(pkg=pkg, gpu=gpu)
         ok = guard.apply()
         print(json.dumps(guard.snapshot(pkg, gpu) | {"apply_ok": ok}))
         return 0 if ok else 1

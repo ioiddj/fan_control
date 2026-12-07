@@ -7,11 +7,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fan_control import config, hardware, intent
+from fan_control import clock_client, clock_surfaces, config, hardware, intent
 from fan_control import __version__ as FC_VERSION
 from fan_control.gui import GuiUnavailableError, require_gtk
 from fan_control.gui.css import apply_magi_css
-from fan_control.gui.async_util import run_async
+from fan_control.gui.async_util import run_async, shutdown_async
 from fan_control.gui.keys import HelpOverlay, bind_accelerators
 from fan_control.gui.pages import PAGE_IDS, PAGE_TITLES, page_choices, resolve_page_id
 from fan_control.gui.pages.dashboard import (
@@ -25,6 +25,35 @@ from fan_control.gui.pages.temps import build_temps_page, update_temps_page
 from fan_control.gui.pages.profiles import build_profiles_page, refresh_profiles
 
 APPLICATION_ID = "org.fan_control.gui"
+
+
+def _run_clock_cmd(*args: str) -> tuple[bool, str]:
+    """Call the privileged clock-surface service over D-Bus — no subprocess.
+
+    ``args`` mirrors the old CLI helper's verbs so the action handlers need no
+    change: set KEY VALUE / restore / undo / baseline.
+    """
+    try:
+        verb = args[0]
+        if verb == "set":
+            result = clock_client.set_surface(args[1], args[2])
+        elif verb == "restore":
+            result = clock_client.restore()
+        elif verb == "undo":
+            result = clock_client.undo()
+        elif verb == "baseline":
+            result = clock_client.capture_baseline()
+        else:
+            return False, f"unknown clock command: {verb}"
+        if isinstance(result, list):
+            bad = [r for r in result if not r.get("ok")]
+            detail = str(bad[:2]) if bad else f"{len(result)} surface(s) applied"
+            return not bad, detail[:200]
+        return bool(result.get("ok")), str(result.get("error") or result)[:200]
+    except clock_client.ClockServiceUnavailable as exc:
+        return False, f"clock service unavailable: {exc}"[:200]
+    except (IndexError, TypeError) as exc:
+        return False, f"bad clock command: {exc}"
 
 
 class FanControlGui:
@@ -54,6 +83,10 @@ class FanControlGui:
         self._tray_icon: Any = None
         self._gpu_state_cache: tuple[float, Any] | None = None
         self._gpu_state_ttl = 10.0
+        self._surfaces_cache: tuple[float, Any] | None = None
+        self._surfaces_ttl = 5.0
+        self._refresh_inflight = False
+        self._refresh_queued = False
 
         self.app = Gtk.Application(
             application_id=APPLICATION_ID,
@@ -179,8 +212,10 @@ class FanControlGui:
         self._refresh()
         self._tick_tid = self._GLib.timeout_add(2000, self._tick)
 
-        # ── merged enforcer: hold desired state in-process every 1.5s ────
-        self._enforcer_tid = self._GLib.timeout_add(1500, self._enforce_tick)
+        # Enforcement is owned by fan-enforcer.service; running a second loop in
+        # the GUI just burns CPU and duplicates writes. Keep _enforce_tick for
+        # explicit calls but do not schedule it by default.
+        self._enforcer_tid = 0
 
     def _enforce_tick(self) -> bool:
         try:
@@ -211,6 +246,7 @@ class FanControlGui:
         if self._enforcer_tid:
             self._GLib.source_remove(self._enforcer_tid)
             self._enforcer_tid = 0
+        shutdown_async()
         self._tray_icon = None
         self.window = None
         self.stack = None
@@ -287,6 +323,8 @@ class FanControlGui:
             stored = intent.commit(fans)
         except intent.IntentRefused as exc:
             return {}, str(exc)
+        except OSError as exc:
+            return {}, f"cannot record intent: {exc}"
         applied = intent.to_map(stored)
         hw = hardware.discover()
         if hw.hwmon_path:
@@ -356,20 +394,46 @@ class FanControlGui:
 
             if action == "toggle_turbo":
                 cpu = hardware.get_cpu_state()
-                new_state = cpu.no_turbo == 0
-                hardware.set_cpu_no_turbo(new_state)
-                config.append_log(f"gui: turbo {'off' if new_state else 'on'}")
-                return f"turbo {'off' if new_state else 'on'}"
+                value = "1" if cpu.no_turbo == 0 else "0"
+                ok, detail = _run_clock_cmd("set", "cpu.turbo", value)
+                msg = f"turbo {'off' if value == '1' else 'on'}"
+                config.append_log(f"gui: {msg}" if ok else f"gui: turbo change failed: {detail}")
+                return msg if ok else f"clock helper failed: {detail}"
             if action == "cpu_cool":
-                hardware.set_cpu_no_turbo(True)
-                hardware.set_cpu_max_perf_pct(50)
-                config.append_log("gui: cpu cool mode")
-                return "cool mode"
+                ok, detail = _run_clock_cmd("set", "cpu.max_perf", "50")
+                config.append_log("gui: cpu cool mode" if ok else f"gui: cool failed: {detail}")
+                return "cool mode" if ok else f"clock helper failed: {detail}"
             if action == "cpu_full":
-                hardware.set_cpu_no_turbo(False)
-                hardware.set_cpu_max_perf_pct(100)
-                config.append_log("gui: cpu full speed")
-                return "full speed"
+                ok, detail = _run_clock_cmd("set", "cpu.max_perf", "100")
+                config.append_log("gui: cpu full speed" if ok else f"gui: full failed: {detail}")
+                return "full speed" if ok else f"clock helper failed: {detail}"
+
+            # ── clock control surfaces ────────────────────────────────────
+            if action == "clocks_restore_all":
+                ok, detail = _run_clock_cmd("restore")
+                config.append_log("gui: restored clock baseline" if ok
+                                  else f"gui: clock restore failed: {detail}")
+                return "clock baseline restored" if ok else f"clock helper failed: {detail}"
+            if action == "clocks_undo":
+                ok, detail = _run_clock_cmd("undo")
+                config.append_log("gui: undid last clock change" if ok
+                                  else f"gui: clock undo failed: {detail}")
+                return "last clock change undone" if ok else f"clock helper failed: {detail}"
+            if action == "clocks_capture":
+                ok, detail = _run_clock_cmd("baseline")
+                return f"baseline captured: {detail[:80]}" if ok else f"clock helper failed: {detail}"
+            if action == "clocks_restore":
+                # The row passes its surface key as the second argument.
+                key = str(fan_index)
+                baseline = next(
+                    (s.baseline for s in clock_surfaces.read_surfaces() if s.key == key), None
+                )
+                if baseline is None:
+                    return f"unknown clock surface: {key}"
+                ok, detail = _run_clock_cmd("set", key, baseline)
+                config.append_log(f"gui: restored {key} to {baseline}" if ok
+                                  else f"gui: restore {key} failed: {detail}")
+                return f"{key} restored to {baseline}" if ok else f"clock helper failed: {detail}"
             return f"unknown action: {action}"
 
         run_async(_work, lambda _: self._refresh())
@@ -518,6 +582,11 @@ class FanControlGui:
         return True
 
     def _refresh(self) -> None:
+        if self._refresh_inflight:
+            self._refresh_queued = True
+            return
+        self._refresh_inflight = True
+
         def _work() -> tuple:
             import time as _time
             hw = hardware.discover()
@@ -528,49 +597,102 @@ class FanControlGui:
                 self._gpu_state_cache = (now, gpu)
             else:
                 gpu = self._gpu_state_cache[1]
-            return hw, cpu, gpu
 
-        run_async(_work, self._apply_state)
+            visible = self.stack.get_visible_child_name() if self.stack else None
+            surfaces = self._surfaces_cache[1] if self._surfaces_cache else None
+            if visible == "cpugpu" or self._surfaces_cache is None:
+                if self._surfaces_cache is None or (now - self._surfaces_cache[0]) >= self._surfaces_ttl:
+                    surfaces = clock_surfaces.read_surfaces()
+                    self._surfaces_cache = (now, surfaces)
+            return hw, cpu, gpu, surfaces
+
+        def _on_done(result: tuple) -> None:
+            try:
+                self._apply_state(result)
+            finally:
+                self._refresh_inflight = False
+                if self._refresh_queued:
+                    self._refresh_queued = False
+                    self._refresh()
+
+        def _on_error(exc: BaseException) -> None:
+            self._refresh_inflight = False
+            if self._refresh_queued:
+                self._refresh_queued = False
+                self._refresh()
+
+        run_async(_work, _on_done, _on_error)
 
     def _apply_state(self, result: tuple) -> None:
-        hw, cpu, gpu = result
+        hw, cpu, gpu, surfaces = result
 
-        # Rebuild fan cards if fan count changed
-        existing = {fi: i for i, fi in enumerate(self._fan_indices)}
         current_indices = [f.index for f in hw.fans]
-
         if current_indices != self._fan_indices:
             self._rebuild_fan_cards(hw.fans)
 
-        # Update fan cards
-        for fan in hw.fans:
-            idx = fan.index
-            if idx in existing:
-                card_i = existing[idx]
-                if card_i < len(self._fan_cards):
-                    update_fan_card(
-                        self._fan_cards[card_i],
-                        rpm=fan.rpm,
-                        pwm=fan.pwm,
-                        pwm_enable=fan.pwm_enable,
-                        pwm_max=fan.pwm_max,
-                    )
+        visible = self.stack.get_visible_child_name() if self.stack else None
 
-        # Update chart
+        # Always feed chart history so the dashboard shows recent data on switch,
+        # but only update fan-card visuals while the dashboard is visible.
         import time as _time
         ts = _time.time()
-        chart = self._dashboard._fc_chart
-        update_chart(chart, hw.fans, ts)
+        if self._dashboard is not None:
+            chart = self._dashboard._fc_chart
+            update_chart(chart, hw.fans, ts)
 
-        # Update temps page
-        temps_page = self.stack.get_child_by_name("temps")
-        if temps_page is not None:
-            update_temps_page(temps_page, hw.temperatures)
+            if visible in ("dashboard", None):
+                fan_card_by_index = {
+                    fi: self._fan_cards[i]
+                    for i, fi in enumerate(self._fan_indices)
+                    if i < len(self._fan_cards)
+                }
+                for fan in hw.fans:
+                    card = fan_card_by_index.get(fan.index)
+                    if card is not None:
+                        update_fan_card(
+                            card,
+                            rpm=fan.rpm,
+                            pwm=fan.pwm,
+                            pwm_enable=fan.pwm_enable,
+                            pwm_max=fan.pwm_max,
+                        )
+
+        # Update temps page (only when visible to avoid unnecessary redraw work)
+        if visible == "temps":
+            temps_page = self.stack.get_child_by_name("temps")
+            if temps_page is not None:
+                update_temps_page(temps_page, hw.temperatures)
 
         # Update CPU/GPU page
-        cpugpu_page = self.stack.get_child_by_name("cpugpu")
-        if cpugpu_page is not None:
-            update_cpugpu_page(cpugpu_page, cpu, gpu)
+        if visible == "cpugpu":
+            cpugpu_page = self.stack.get_child_by_name("cpugpu")
+            if cpugpu_page is not None:
+                update_cpugpu_page(cpugpu_page, cpu, gpu, surfaces)
+
+        self._update_tray_label(hw)
+
+    def _update_tray_label(self, hw: Any) -> None:
+        if self._tray_icon is None:
+            return
+        from fan_control.label_format import format_tray_temperature
+
+        show_temp = bool(config.get_ui_setting("tray_show_temperature", True))
+        pkg = hw.temperatures.get("coretemp/Package id 0")
+        if pkg is None:
+            for key, val in hw.temperatures.items():
+                if "package" in key.lower() and isinstance(val, (int, float)):
+                    pkg = val
+                    break
+        temp_c = pkg if isinstance(pkg, (int, float)) else None
+        label = format_tray_temperature(
+            temp_c,
+            show=show_temp,
+            unit=str(config.get_ui_setting("tray_temperature_unit", "c")),
+        )
+        try:
+            self._tray_icon.set_label(label)
+        except Exception:
+            pass
 
     def _rebuild_fan_cards(self, fans: list) -> None:
         container = self._dashboard._fc_card_box
